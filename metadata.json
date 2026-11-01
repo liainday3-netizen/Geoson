@@ -1,0 +1,6 @@
+{
+  "name": "1stEvolved AI Non-Custodial DEX & Crypto Wallet",
+  "description": "Institutional non-custodial Web3 wallet, lightning DEX broker hub, custom asset & chain genesis engine, smart contract studio with AI auditing, and on-chain miner.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
