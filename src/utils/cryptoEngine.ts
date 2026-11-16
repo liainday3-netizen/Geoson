@@ -125,3 +125,42 @@ export async function encryptWalletVault(payload: any, password: string): Promis
 
   return JSON.stringify(bundle);
 }
+
+export async function decryptWalletVault(bundleJson: string, password: string): Promise<any> {
+  const bundle = JSON.parse(bundleJson);
+  const enc = new TextEncoder();
+  const salt = new Uint8Array(bundle.salt);
+  const iv = new Uint8Array(bundle.iv);
+  const data = new Uint8Array(bundle.data);
+
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(password),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits', 'deriveKey']
+  );
+
+  const key = await crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: salt,
+      iterations: 100000,
+      hash: 'SHA-256'
+    },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+
+  const decryptedBuffer = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: iv },
+    key,
+    data
+  );
+
+  const dec = new TextDecoder();
+  const decryptedText = dec.decode(decryptedBuffer);
+  return JSON.parse(decryptedText);
+}

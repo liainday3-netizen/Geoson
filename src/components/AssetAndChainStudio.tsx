@@ -13,11 +13,15 @@ import {
   Sliders,
   ShieldCheck
 } from 'lucide-react';
-import { TokenAsset, ChainConfig } from '../types/crypto';
+import { TokenAsset, ChainConfig, InfrastructureConfig } from '../types/crypto';
+import { ConnectionNotice } from './ConnectionNotice';
 
 interface AssetAndChainStudioProps {
   tokens: TokenAsset[];
   chains: ChainConfig[];
+  activeChain?: ChainConfig;
+  infraConfig?: InfrastructureConfig;
+  onOpenInfraModal?: () => void;
   onCreateChildToken: (token: TokenAsset) => void;
   onCreateCustomChain: (chain: ChainConfig) => void;
   walletAddress: string;
@@ -26,6 +30,9 @@ interface AssetAndChainStudioProps {
 export const AssetAndChainStudio: React.FC<AssetAndChainStudioProps> = ({
   tokens,
   chains,
+  activeChain,
+  infraConfig,
+  onOpenInfraModal,
   onCreateChildToken,
   onCreateCustomChain,
   walletAddress
@@ -66,6 +73,7 @@ export const AssetAndChainStudio: React.FC<AssetAndChainStudioProps> = ({
       name: tokenName,
       isParentToken: false,
       parentSymbol: parentSymbol, // Linked directly to parent $GEO
+      category: '1stEvolved Sovereign',
       balance: parseFloat(initialSupply),
       priceUsd: 1.00,
       change24h: 0.00,
@@ -94,12 +102,14 @@ export const AssetAndChainStudio: React.FC<AssetAndChainStudioProps> = ({
       id: `custom-chain-${newChainId}`,
       name: chainName,
       ticker: chainTicker.toUpperCase(),
+      category: 'Custom AppChain',
       rpcUrl: `https://rpc.${chainName.toLowerCase().replace(/\s+/g, '')}.1stevolved.network`,
       chainId: newChainId,
       blockTimeSec: parseFloat(chainBlockTime) || 0.4,
       tps: chainTargetTps,
       consensus: chainConsensus,
-      status: 'active'
+      status: 'active',
+      isCustom: true
     };
 
     onCreateCustomChain(newChain);
@@ -109,11 +119,20 @@ export const AssetAndChainStudio: React.FC<AssetAndChainStudioProps> = ({
     setTimeout(() => setChainSuccess(null), 5000);
   };
 
+  const rpcEndpoint = infraConfig?.rpcUrl || activeChain?.rpcUrl || 'https://rpc.1stevolved.network/v1';
+
   return (
     <div className="space-y-6">
+      <ConnectionNotice
+        isConnected={Boolean(infraConfig?.isLiveConnected)}
+        targetName="1stEvolved Genesis Registry"
+        connectionEndpoint={rpcEndpoint}
+        modeLabel={infraConfig?.isLiveConnected ? 'Live Registry RPC Connected' : 'Local Registry Simulation'}
+        onConfigure={onOpenInfraModal}
+      />
 
       {/* Header and Toggle */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-[#0c101a] p-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-[#0c111a] p-5">
         <div>
           <h2 className="text-lg font-bold text-white flex items-center gap-2">
             <Sparkles className="h-5 w-5 text-emerald-400" />
@@ -295,8 +314,8 @@ export const AssetAndChainStudio: React.FC<AssetAndChainStudioProps> = ({
 
               <div className="space-y-3 text-xs">
                 <div className="p-3 rounded-xl border border-emerald-500/40 bg-emerald-950/30">
-                  <div className="font-bold text-emerald-400 font-mono flex items-center justify-between">
-                    <span>👑 $GEO (Supreme Parent Root)</span>
+                  <div className="font-bold text-emerald-400 font-mono flex items-center justify-between tabular-nums">
+                    <span>$GEO (Supreme Parent Root)</span>
                     <span>100M GEO</span>
                   </div>
                   <div className="text-[11px] text-slate-400 mt-1">
@@ -304,9 +323,9 @@ export const AssetAndChainStudio: React.FC<AssetAndChainStudioProps> = ({
                   </div>
                 </div>
 
-                <div className="pl-4 border-l-2 border-slate-700 space-y-2">
+                <div className="pl-4 space-y-2">
                   <div className="p-2.5 rounded-xl border border-cyan-500/30 bg-cyan-950/20">
-                    <div className="font-semibold text-cyan-300 font-mono flex justify-between">
+                    <div className="font-semibold text-cyan-300 font-mono flex justify-between tabular-nums">
                       <span>↳ $TGA (Descendant 1)</span>
                       <span>500M TGA</span>
                     </div>
@@ -314,7 +333,7 @@ export const AssetAndChainStudio: React.FC<AssetAndChainStudioProps> = ({
                   </div>
 
                   <div className="p-2.5 rounded-xl border border-amber-500/30 bg-amber-950/20">
-                    <div className="font-semibold text-amber-300 font-mono flex justify-between">
+                    <div className="font-semibold text-amber-300 font-mono flex justify-between tabular-nums">
                       <span>↳ $POOL (Descendant 2)</span>
                       <span>250M POOL</span>
                     </div>
@@ -322,8 +341,8 @@ export const AssetAndChainStudio: React.FC<AssetAndChainStudioProps> = ({
                   </div>
 
                   {tokenSymbol && (
-                    <div className="p-2.5 rounded-xl border border-purple-500/40 bg-purple-950/30 animate-pulse">
-                      <div className="font-semibold text-purple-300 font-mono flex justify-between">
+                    <div className="p-2.5 rounded-xl border border-purple-500/40 bg-purple-950/30">
+                      <div className="font-semibold text-purple-300 font-mono flex justify-between tabular-nums">
                         <span>↳ ${tokenSymbol.toUpperCase()} (Pending Child)</span>
                         <span>{parseFloat(initialSupply || '0').toLocaleString()}</span>
                       </div>

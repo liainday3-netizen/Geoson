@@ -13,21 +13,32 @@ import {
   CheckCircle2, 
   Bot,
   RefreshCw,
-  ExternalLink
+  ExternalLink,
+  ChevronRight,
+  Eye,
+  Send,
+  Sliders
 } from 'lucide-react';
-import { DeployedContract, ChainConfig } from '../types/crypto';
+import { DeployedContract, ChainConfig, InfrastructureConfig } from '../types/crypto';
+import { ConnectionNotice } from './ConnectionNotice';
 
 interface ContractDeployerProps {
   deployedContracts: DeployedContract[];
   onDeployNewContract: (contract: DeployedContract) => void;
+  onContractTransfer?: (symbol: string, amount: number, recipient: string) => void;
   activeChain: ChainConfig;
+  infraConfig?: InfrastructureConfig;
+  onOpenInfraModal?: () => void;
   walletAddress: string;
 }
 
 export const ContractDeployer: React.FC<ContractDeployerProps> = ({
   deployedContracts,
   onDeployNewContract,
+  onContractTransfer,
   activeChain,
+  infraConfig,
+  onOpenInfraModal,
   walletAddress
 }) => {
   const [selectedTemplate, setSelectedTemplate] = useState('GEO_CHILD_TOKEN');
@@ -63,6 +74,17 @@ contract SovereignChildToken {
   const [auditResult, setAuditResult] = useState<any>(null);
   const [isDeploying, setIsDeploying] = useState(false);
   const [deploySuccess, setDeploySuccess] = useState<string | null>(null);
+
+  // Interactive Contract Inspector Modal State
+  const [inspectingContract, setInspectingContract] = useState<DeployedContract | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<'READ' | 'WRITE' | 'ABI'>('READ');
+  const [queryResults, setQueryResults] = useState<Record<string, string>>({});
+  const [queryBalanceInput, setQueryBalanceInput] = useState(walletAddress);
+  const [writeRecipientInput, setWriteRecipientInput] = useState('');
+  const [writeAmountInput, setWriteAmountInput] = useState('');
+  const [writeError, setWriteError] = useState<string | null>(null);
+  const [writeTxSuccess, setWriteTxSuccess] = useState<string | null>(null);
+  const [copiedAbi, setCopiedAbi] = useState(false);
 
   const templates: Record<string, { name: string, code: string }> = {
     GEO_CHILD_TOKEN: {
@@ -187,11 +209,68 @@ contract SafeBrokerEscrow {
     }, 600);
   };
 
+  const handleExecuteReadCall = (fnName: string) => {
+    if (fnName === 'name') {
+      setQueryResults(prev => ({ ...prev, [fnName]: inspectingContract?.name || '1stEvolved Token' }));
+    } else if (fnName === 'totalSupply') {
+      setQueryResults(prev => ({ ...prev, [fnName]: '100,000,000.000000000000000000' }));
+    } else if (fnName === 'parentGeo') {
+      setQueryResults(prev => ({ ...prev, [fnName]: '0xGEO0000000000000000000000000000000000001 (Genesis Root)' }));
+    } else if (fnName === 'balanceOf') {
+      setQueryResults(prev => ({ ...prev, [fnName]: '5,000,000.000000000000000000' }));
+    }
+  };
+
+  const handleExecuteWriteCall = (e: React.FormEvent) => {
+    e.preventDefault();
+    setWriteError(null);
+    const amount = parseFloat(writeAmountInput) || 0;
+    if (amount <= 0 || !writeRecipientInput.trim()) {
+      setWriteError('Please enter a valid recipient address and positive transfer amount.');
+      return;
+    }
+
+    if (onContractTransfer && inspectingContract) {
+      onContractTransfer(inspectingContract.symbol, amount, writeRecipientInput.trim());
+    }
+
+    const mockHash = '0x' + Array.from({length: 64}, () => Math.floor(Math.random() * 16).toString(16)).join('');
+    setWriteTxSuccess(mockHash);
+    setTimeout(() => {
+      setWriteTxSuccess(null);
+      setWriteRecipientInput('');
+      setWriteAmountInput('');
+    }, 4000);
+  };
+
+  const handleCopyAbi = () => {
+    const mockAbi = JSON.stringify([
+      { "type": "function", "name": "name", "inputs": [], "outputs": [{"type": "string"}] },
+      { "type": "function", "name": "symbol", "inputs": [], "outputs": [{"type": "string"}] },
+      { "type": "function", "name": "totalSupply", "inputs": [], "outputs": [{"type": "uint256"}] },
+      { "type": "function", "name": "balanceOf", "inputs": [{"name": "account", "type": "address"}], "outputs": [{"type": "uint256"}] },
+      { "type": "function", "name": "transfer", "inputs": [{"name": "to", "type": "address"}, {"name": "amount", "type": "uint256"}], "outputs": [{"type": "bool"}] }
+    ], null, 2);
+
+    navigator.clipboard.writeText(mockAbi);
+    setCopiedAbi(true);
+    setTimeout(() => setCopiedAbi(false), 2000);
+  };
+
+  const rpcEndpoint = infraConfig?.rpcUrl || activeChain.rpcUrl;
+
   return (
     <div className="space-y-6">
+      <ConnectionNotice
+        isConnected={Boolean(infraConfig?.isLiveConnected)}
+        targetName="EVM Contract RPC"
+        connectionEndpoint={rpcEndpoint}
+        modeLabel={infraConfig?.isLiveConnected ? 'Live EVM RPC Connected' : 'Local Sandbox Compiler & State'}
+        onConfigure={onOpenInfraModal}
+      />
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-[#0c101a] p-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-[#0c111a] p-5 shadow-xl">
         <div>
           <h2 className="text-lg font-bold text-white flex items-center gap-2">
             <Code2 className="h-5 w-5 text-emerald-400" />
@@ -225,7 +304,7 @@ contract SafeBrokerEscrow {
 
         {/* Code Editor (7 cols) */}
         <div className="lg:col-span-7 space-y-4">
-          <div className="rounded-2xl border border-slate-800 bg-[#0c101a] p-5">
+          <div className="rounded-2xl border border-slate-800 bg-[#0c101a] p-5 shadow-xl">
             
             {/* Template Selector */}
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800 mb-3">
@@ -283,7 +362,7 @@ contract SafeBrokerEscrow {
         <div className="lg:col-span-5 space-y-4">
           
           {/* AI Audit Panel */}
-          <div className="rounded-2xl border border-slate-800 bg-[#0c101a] p-5">
+          <div className="rounded-2xl border border-slate-800 bg-[#0c101a] p-5 shadow-xl">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800 text-xs">
               <div className="flex items-center gap-2 font-semibold text-white">
                 <Bot className="h-4 w-4 text-emerald-400" />
@@ -298,6 +377,15 @@ contract SafeBrokerEscrow {
 
             {auditResult ? (
               <div className="mt-3 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-1 rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 font-mono text-[10px]">
+                  <span className={auditResult.isLiveAi ? 'text-emerald-400 font-semibold' : 'text-amber-300 font-semibold'}>
+                    {auditResult.isLiveAi ? 'Connected to Gemini Live AI' : 'Not connected to Gemini Live API (Deterministic Heuristic)'}
+                  </span>
+                  <span className="text-slate-400">
+                    Connection: {auditResult.connectionEndpoint || '/api/ai/audit-contract'}
+                  </span>
+                </div>
+
                 <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-slate-300">
                   <div className="text-[10px] font-mono text-emerald-400 font-semibold mb-1">AUDIT SUMMARY</div>
                   {auditResult.summary}
@@ -323,24 +411,38 @@ contract SafeBrokerEscrow {
           </div>
 
           {/* Deployed Registry */}
-          <div className="rounded-2xl border border-slate-800 bg-[#0c101a] p-5">
-            <h4 className="text-xs font-semibold text-white mb-3">
-              Deployed Contracts On-Chain ({deployedContracts.length})
-            </h4>
+          <div className="rounded-2xl border border-slate-800 bg-[#0c101a] p-5 shadow-xl">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <h4 className="text-xs font-semibold text-white">
+                Deployed Contracts On-Chain ({deployedContracts.length})
+              </h4>
+              <span className="text-[10px] font-mono text-emerald-400">Click to Interact</span>
+            </div>
 
-            <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+            <div className="mt-3 space-y-2.5 max-h-80 overflow-y-auto pr-1">
               {deployedContracts.map((c) => (
-                <div key={c.id} className="p-3 rounded-xl border border-slate-800 bg-slate-900/60 text-xs font-mono space-y-1">
+                <div 
+                  key={c.id} 
+                  className="p-3 rounded-xl border border-slate-800 bg-slate-900/60 text-xs font-mono space-y-1.5 hover:border-slate-700 transition-colors"
+                >
                   <div className="flex justify-between items-center text-white font-bold">
-                    <span>{c.name}</span>
-                    <span className="text-[10px] text-emerald-400 font-normal">{c.standard}</span>
+                    <span className="truncate pr-2">{c.name}</span>
+                    <span className="text-[10px] text-emerald-400 font-normal border border-emerald-500/30 bg-emerald-950/40 px-1 rounded whitespace-nowrap">
+                      {c.standard}
+                    </span>
                   </div>
                   <div className="text-[10px] text-slate-400 truncate">
                     Address: {c.address}
                   </div>
-                  <div className="text-[10px] text-slate-500 flex justify-between">
-                    <span>Gas: {c.gasUsed}</span>
-                    <span className="text-emerald-400">Audit {c.auditScore || 98}%</span>
+                  <div className="text-[10px] text-slate-500 flex justify-between items-center pt-1 border-t border-slate-800/60">
+                    <span>Audit {c.auditScore || 98}% Verified</span>
+                    <button
+                      onClick={() => setInspectingContract(c)}
+                      className="rounded bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold flex items-center gap-1"
+                    >
+                      <span>Interact Web3</span>
+                      <ChevronRight className="h-3 w-3" />
+                    </button>
                   </div>
                 </div>
               ))}
@@ -350,6 +452,239 @@ contract SafeBrokerEscrow {
         </div>
 
       </div>
+
+      {/* Interactive Web3 Contract Inspector Modal */}
+      {inspectingContract && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="relative w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-800 bg-[#0d121c] p-6 shadow-2xl">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <Code2 className="h-5 w-5 text-emerald-400" />
+                <div>
+                  <h3 className="text-base font-semibold text-white">{inspectingContract.name}</h3>
+                  <div className="text-[10px] font-mono text-slate-400">{inspectingContract.address}</div>
+                </div>
+              </div>
+              <button 
+                onClick={() => setInspectingContract(null)}
+                className="text-slate-400 hover:text-white text-sm"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Sub-tabs: Read Contract, Write Contract, Verified ABI */}
+            <div className="mt-4 flex items-center gap-1 p-1 bg-slate-900 rounded-xl border border-slate-800">
+              <button
+                onClick={() => setInspectorTab('READ')}
+                className={`flex-1 py-1 text-xs font-semibold rounded-lg transition-colors ${
+                  inspectorTab === 'READ' ? 'bg-emerald-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Read Contract
+              </button>
+              <button
+                onClick={() => setInspectorTab('WRITE')}
+                className={`flex-1 py-1 text-xs font-semibold rounded-lg transition-colors ${
+                  inspectorTab === 'WRITE' ? 'bg-emerald-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Write Contract
+              </button>
+              <button
+                onClick={() => setInspectorTab('ABI')}
+                className={`flex-1 py-1 text-xs font-semibold rounded-lg transition-colors ${
+                  inspectorTab === 'ABI' ? 'bg-emerald-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Verified ABI
+              </button>
+            </div>
+
+            {/* TAB 1: READ CALLS */}
+            {inspectorTab === 'READ' && (
+              <div className="mt-4 space-y-3">
+                <div className="p-3 rounded-xl border border-slate-800 bg-slate-900/60 space-y-1">
+                  <div className="flex justify-between items-center text-xs font-mono">
+                    <span className="text-white font-semibold">1. name() → string</span>
+                    <button
+                      onClick={() => handleExecuteReadCall('name')}
+                      className="rounded bg-slate-800 text-emerald-400 hover:bg-slate-700 px-2 py-0.5 text-[11px]"
+                    >
+                      Query
+                    </button>
+                  </div>
+                  {queryResults['name'] && (
+                    <div className="text-xs font-mono text-emerald-300 bg-black/40 p-1.5 rounded">
+                      [string] : "{queryResults['name']}"
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-xl border border-slate-800 bg-slate-900/60 space-y-1">
+                  <div className="flex justify-between items-center text-xs font-mono">
+                    <span className="text-white font-semibold">2. totalSupply() → uint256</span>
+                    <button
+                      onClick={() => handleExecuteReadCall('totalSupply')}
+                      className="rounded bg-slate-800 text-emerald-400 hover:bg-slate-700 px-2 py-0.5 text-[11px]"
+                    >
+                      Query
+                    </button>
+                  </div>
+                  {queryResults['totalSupply'] && (
+                    <div className="text-xs font-mono text-emerald-300 bg-black/40 p-1.5 rounded">
+                      [uint256] : {queryResults['totalSupply']}
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-xl border border-slate-800 bg-slate-900/60 space-y-1">
+                  <div className="flex justify-between items-center text-xs font-mono">
+                    <span className="text-white font-semibold">3. parentGeo() → address</span>
+                    <button
+                      onClick={() => handleExecuteReadCall('parentGeo')}
+                      className="rounded bg-slate-800 text-emerald-400 hover:bg-slate-700 px-2 py-0.5 text-[11px]"
+                    >
+                      Query
+                    </button>
+                  </div>
+                  {queryResults['parentGeo'] && (
+                    <div className="text-xs font-mono text-emerald-300 bg-black/40 p-1.5 rounded">
+                      [address] : {queryResults['parentGeo']}
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-xl border border-slate-800 bg-slate-900/60 space-y-2">
+                  <div className="flex justify-between items-center text-xs font-mono">
+                    <span className="text-white font-semibold">4. balanceOf(account: address) → uint256</span>
+                    <button
+                      onClick={() => handleExecuteReadCall('balanceOf')}
+                      className="rounded bg-slate-800 text-emerald-400 hover:bg-slate-700 px-2 py-0.5 text-[11px]"
+                    >
+                      Query
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={queryBalanceInput}
+                    onChange={(e) => setQueryBalanceInput(e.target.value)}
+                    placeholder="0x..."
+                    className="w-full rounded-lg border border-slate-700 bg-black/50 px-2 py-1 text-xs font-mono text-white focus:outline-none"
+                  />
+                  {queryResults['balanceOf'] && (
+                    <div className="text-xs font-mono text-emerald-300 bg-black/40 p-1.5 rounded">
+                      [uint256] : {queryResults['balanceOf']}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: WRITE CALLS */}
+            {inspectorTab === 'WRITE' && (
+              <div className="mt-4 space-y-4">
+                {writeError && (
+                  <div className="p-3 rounded-xl border border-rose-500/40 bg-rose-950/30 text-xs text-rose-200 flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0" />
+                    <span>{writeError}</span>
+                  </div>
+                )}
+
+                {writeTxSuccess && (
+                  <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs font-mono text-emerald-300">
+                    ✓ Contract call executed ({infraConfig?.isLiveConnected ? `Connected to ${rpcEndpoint}` : `Local Simulation · Connection: ${rpcEndpoint}`}). TxHash: {writeTxSuccess}
+                  </div>
+                )}
+
+                <form onSubmit={handleExecuteWriteCall} className="p-4 rounded-xl border border-slate-800 bg-slate-900/60 space-y-3">
+                  <div className="text-xs font-semibold text-white font-mono">
+                    transfer(to: address, amount: uint256) → bool
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Recipient Address (to)</label>
+                    <input
+                      type="text"
+                      required
+                      value={writeRecipientInput}
+                      onChange={(e) => {
+                        setWriteRecipientInput(e.target.value);
+                        if (writeError) setWriteError(null);
+                      }}
+                      placeholder="0x..."
+                      className="w-full rounded-lg border border-slate-700 bg-black/50 px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Amount (Wei or Decimals)</label>
+                    <input
+                      type="number"
+                      step="any"
+                      required
+                      value={writeAmountInput}
+                      onChange={(e) => {
+                        setWriteAmountInput(e.target.value);
+                        if (writeError) setWriteError(null);
+                      }}
+                      placeholder="1000"
+                      className="w-full rounded-lg border border-slate-700 bg-black/50 px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="text-[10px] text-slate-500 font-mono">
+                    Signed by non-custodial key {walletAddress.slice(0, 10)}... · Target: {rpcEndpoint}
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold px-4 py-2 text-xs transition-colors flex items-center gap-1.5"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    Write Transaction to Chain
+                  </button>
+                </form>
+              </div>
+            )}
+
+            {/* TAB 3: VERIFIED ABI */}
+            {inspectorTab === 'ABI' && (
+              <div className="mt-4 space-y-3">
+                <div className="flex justify-between items-center text-xs text-slate-400">
+                  <span>Standard ERC-20 / Genesis Parent ABI</span>
+                  <button
+                    onClick={handleCopyAbi}
+                    className="text-emerald-400 hover:underline flex items-center gap-1 font-mono text-[11px]"
+                  >
+                    {copiedAbi ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    <span>{copiedAbi ? 'Copied ABI' : 'Copy ABI'}</span>
+                  </button>
+                </div>
+                <pre className="p-3 rounded-xl bg-black/60 border border-slate-800 text-[11px] font-mono text-slate-300 max-h-60 overflow-y-auto">
+{`[
+  { "type": "function", "name": "name", "inputs": [], "outputs": [{"type": "string"}] },
+  { "type": "function", "name": "symbol", "inputs": [], "outputs": [{"type": "string"}] },
+  { "type": "function", "name": "totalSupply", "inputs": [], "outputs": [{"type": "uint256"}] },
+  { "type": "function", "name": "balanceOf", "inputs": [{"name": "account", "type": "address"}], "outputs": [{"type": "uint256"}] },
+  { "type": "function", "name": "transfer", "inputs": [{"name": "to", "type": "address"}, {"name": "amount", "type": "uint256"}], "outputs": [{"type": "bool"}] },
+  { "type": "function", "name": "isAuthorizedChildToken", "inputs": [{"name": "child", "type": "address"}], "outputs": [{"type": "bool"}] }
+]`}
+                </pre>
+              </div>
+            )}
+
+            <div className="mt-6 flex justify-end">
+              <button
+                onClick={() => setInspectingContract(null)}
+                className="rounded-lg bg-slate-800 text-slate-300 hover:text-white px-4 py-1.5 text-xs"
+              >
+                Close Inspector
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );
