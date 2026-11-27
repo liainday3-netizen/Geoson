@@ -12,17 +12,23 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@coinbase/wallet-sdk": "^4.4.0",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@tanstack/react-query": "^5.107.1",
     "@vitejs/plugin-react": "^6.1.1",
+    "@walletconnect/ethereum-provider": "^2.26.0",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
+    "express-rate-limit": "^8.7.4",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "recharts": "^3.10.1",
-    "vite": "^8.3.0"
+    "viem": "^2.57.20",
+    "vite": "^8.3.0",
+    "wagmi": "^3.7.11"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

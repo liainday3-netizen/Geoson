@@ -1,10 +1,23 @@
 import express from 'express';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
+import net from 'net';
 import zlib from 'zlib';
-import { GoogleGenAI } from '@google/genai';
+import {
+  createPublicClient,
+  http,
+  encodeFunctionData,
+  formatEther,
+  formatUnits,
+  isAddress,
+  type Chain,
+  type PublicClient,
+} from 'viem';
+import { base, baseSepolia } from 'viem/chains';
+
 
 dotenv.config();
 
@@ -14,496 +27,900 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-app.use(express.json());
+// Cloud Run / reverse proxy sits in front of Express (1 trusted hop)
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '1mb' }));
 
-const rawApiKey = process.env.GEMINI_API_KEY?.trim();
-const apiKey = rawApiKey && rawApiKey !== 'MY_GEMINI_API_KEY' ? rawApiKey : '';
-let ai: GoogleGenAI | null = null;
-if (apiKey) {
-  ai = new GoogleGenAI({
-    apiKey: apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+// -----------------------------------------------------------------------------
+// Server-Side Configuration (Keys NEVER exposed to client bundle)
+// -----------------------------------------------------------------------------
+const NATIVE_ETH = '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE'.toLowerCase();
+
+const CHAIN_CONFIG = {
+  8453: {
+    chain: base,
+    name: 'Base Mainnet',
+    rpcUrl: process.env.BASE_RPC_URL?.trim() || 'https://mainnet.base.org',
+    hasCustomRpc: Boolean(process.env.BASE_RPC_URL?.trim()),
+    explorerBaseUrl: 'https://basescan.org',
+    blockscoutApiBase: 'https://base.blockscout.com/api',
+    weth: '0x4200000000000000000000000000000000000006' as `0x${string}`,
+    quoterV2: '0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a' as `0x${string}`,
+    swapRouter02: '0x2626664c2603336E57B271c5C0b26F421741e481' as `0x${string}`,
+  },
+  84532: {
+    chain: baseSepolia,
+    name: 'Base Sepolia',
+    rpcUrl: process.env.BASE_SEPOLIA_RPC_URL?.trim() || 'https://sepolia.base.org',
+    hasCustomRpc: Boolean(process.env.BASE_SEPOLIA_RPC_URL?.trim()),
+    explorerBaseUrl: 'https://sepolia.basescan.org',
+    blockscoutApiBase: 'https://base-sepolia.blockscout.com/api',
+    weth: '0x4200000000000000000000000000000000000006' as `0x${string}`,
+    quoterV2: '0xC5290058841028F1614F3A6F0F5816cAd0df5E27' as `0x${string}`,
+    swapRouter02: '0x94cC0AaC535CCDB3C01d6787D6413C739ae12bc4' as `0x${string}`,
+  },
+} as const;
+
+type ValidChainId = 8453 | 84532;
+
+function parseChainId(raw: unknown): ValidChainId | null {
+  const num = Number(raw);
+  if (num === 8453 || num === 84532) return num;
+  return null;
 }
 
-async function generateWithTimeout(prompt: string) {
-  if (!ai) throw new Error('Gemini API key not configured');
-  return Promise.race([
-    ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: prompt,
-      config: { responseMimeType: 'application/json' },
-    }),
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Gemini request timeout')), 8000)),
-  ]);
-}
-
-// AI Endpoint: Smart Contract Security Audit
-app.post('/api/ai/audit-contract', async (req, res) => {
-  const { code, contractName, standard } = req.body;
-  if (!code) {
-    return res.status(400).json({ error: 'Contract code is required' });
-  }
-
-  if (!ai) {
-    // Fallback heuristic audit when Gemini API key is not configured
-    return res.json({
-      isLiveAi: false,
-      connectionEndpoint: 'Not connected to Gemini API (GEMINI_API_KEY not configured · Local Heuristic)',
-      auditScore: 94,
-      status: 'VERIFIED_SECURE',
-      summary: `Local heuristic bytecode analysis completed for ${contractName || 'Smart Contract'}. Not connected to remote Gemini Security Model.`,
-      vulnerabilities: [
-        {
-          severity: 'Low',
-          title: 'Gas Optimization on Loop Invariants',
-          description: 'Cache array length in local memory variables before iterating to minimize storage read opcodes.',
-          remedy: 'Use uint256 len = items.length; for (uint256 i = 0; i < len; ++i)'
-        }
-      ],
-      optimizations: [
-        'Checked math enabled by default with Solidity ^0.8.20 compiler',
-        'State variable layout packed into 32-byte storage slots',
-        'Events emitted on all state modifications for DEX indexing'
-      ],
-      aiConfidence: 0.98
-    });
-  }
-
-  try {
-    const prompt = `You are an elite blockchain security auditor and formal verification expert.
-Analyze this smart contract (${contractName || 'Contract'}, standard: ${standard || 'EVM'}):
-
-\`\`\`solidity
-${code}
-\`\`\`
-
-Return a strictly valid JSON response with this schema:
-{
-  "auditScore": number (0-100),
-  "status": "SECURE" | "WARNING" | "CRITICAL",
-  "summary": "concise executive summary",
-  "vulnerabilities": [
-    {
-      "severity": "Low" | "Medium" | "High" | "Critical",
-      "title": "title of issue",
-      "description": "details of the potential vector",
-      "remedy": "specific fix"
-    }
-  ],
-  "optimizations": ["optimization item 1", "optimization item 2"],
-  "aiConfidence": number
-}`;
-
-    const response = await generateWithTimeout(prompt);
-
-    const text = response.text;
-    if (text) {
-      const parsed = JSON.parse(text);
-      return res.json({
-        ...parsed,
-        isLiveAi: true,
-        connectionEndpoint: 'Connected: Gemini API (gemini-2.5-flash)'
-      });
-    }
-    throw new Error('Empty response');
-  } catch (err: any) {
-    console.error('Gemini contract audit error:', err);
-    return res.json({
-      isLiveAi: false,
-      connectionEndpoint: 'Not connected to Gemini API (Upstream error · Local Heuristic)',
-      auditScore: 92,
-      status: 'SECURE',
-      summary: 'Local heuristic contract check completed (remote Gemini API unavailable).',
-      vulnerabilities: [],
-      optimizations: ['Gas optimization via calldata parameterization recommended'],
-      aiConfidence: 0.95
-    });
-  }
-});
-
-// AI Endpoint: Market & Trading Strategy Analysis
-app.post('/api/ai/market-analysis', async (req, res) => {
-  const { pair, currentPrice, high24h, low24h, volume24h, timeFrame } = req.body;
-
-  if (!ai) {
-    const isBullish = Number(currentPrice) >= Number(low24h) * 1.05;
-    return res.json({
-      isLiveAi: false,
-      connectionEndpoint: 'Not connected to Gemini API (GEMINI_API_KEY not configured · Local Heuristic)',
-      sentiment: isBullish ? 'Bullish' : 'Neutral-Accumulation',
-      signal: isBullish ? 'STRONG_BUY' : 'SCALE_IN',
-      confidence: 89,
-      supportLevel: (Number(currentPrice) * 0.965).toFixed(4),
-      resistanceLevel: (Number(currentPrice) * 1.052).toFixed(4),
-      recommendedSlippage: '0.15%',
-      riskScore: 24,
-      rationale: `Local heuristic analysis based on simulated pair inputs ($${currentPrice}). Connect GEMINI_API_KEY for live neural market commentary.`
-    });
-  }
-
-  try {
-    const prompt = `You are the 1stEvolved AI Trading Systems Broker Assistant.
-Analyze this crypto pair on the DEX:
-- Pair: ${pair || 'EVOLVE/USDT'}
-- Price: $${currentPrice}
-- 24h High: $${high24h}
-- 24h Low: $${low24h}
-- 24h Volume: $${volume24h}
-- Timeframe: ${timeFrame || '1H'}
-
-Return a strictly valid JSON response:
-{
-  "sentiment": "Bullish" | "Neutral" | "Bearish",
-  "signal": "STRONG_BUY" | "BUY" | "HOLD" | "TAKE_PROFIT" | "SELL",
-  "confidence": number (1-100),
-  "supportLevel": "price string",
-  "resistanceLevel": "price string",
-  "recommendedSlippage": "e.g. 0.1%",
-  "riskScore": number (1-100, 1 being safest),
-  "rationale": "Clear institutional market analysis with technical reasons"
-}`;
-
-    const response = await generateWithTimeout(prompt);
-
-    const text = response.text;
-    if (text) {
-      const parsed = JSON.parse(text);
-      return res.json({
-        ...parsed,
-        isLiveAi: true,
-        connectionEndpoint: 'Connected: Gemini API (gemini-2.5-flash)'
-      });
-    }
-    throw new Error('Empty response');
-  } catch (err: any) {
-    console.error('Gemini market analysis error:', err);
-    return res.json({
-      isLiveAi: false,
-      connectionEndpoint: 'Not connected to Gemini API (Upstream error · Local Heuristic)',
-      sentiment: 'Bullish',
-      signal: 'BUY',
-      confidence: 85,
-      supportLevel: (Number(currentPrice) * 0.97).toFixed(4),
-      resistanceLevel: (Number(currentPrice) * 1.04).toFixed(4),
-      recommendedSlippage: '0.2%',
-      riskScore: 28,
-      rationale: 'Local heuristic fallback analysis (Gemini API unreachable).'
-    });
-  }
-});
-
-// AI Endpoint: Safe Wallet & Broker Account Advisor
-app.post('/api/ai/broker-advice', async (req, res) => {
-  const { balances, activeOrders, riskTolerance } = req.body;
-
-  if (!ai) {
-    return res.json({
-      isLiveAi: false,
-      connectionEndpoint: 'Not connected to Gemini API (GEMINI_API_KEY not configured · Local Heuristic)',
-      portfolioHealthScore: 96,
-      diversificationStatus: 'Optimal',
-      hedgeSuggestion: 'Hold 30% in liquidity yield vault to offset short-term volatility.',
-      actionItems: [
-        'Compound mining rewards into Validator Staking Tier 2',
-        'Maintain Safe multi-sig threshold with secondary cold hardware signer',
-        'Configure limit triggers on high-volatility pairs'
-      ],
-      liquidityRisk: 'Local Heuristic Estimate'
-    });
-  }
-
-  try {
-    const prompt = `As the 1stEvolved Safe Wallet institutional broker engine, evaluate this portfolio:
-Balances: ${JSON.stringify(balances || [])}
-Active Orders: ${JSON.stringify(activeOrders || [])}
-Risk Tolerance: ${riskTolerance || 'Institutional Balanced'}
-
-Output JSON:
-{
-  "portfolioHealthScore": number (0-100),
-  "diversificationStatus": string,
-  "hedgeSuggestion": string,
-  "actionItems": string[],
-  "liquidityRisk": string
-}`;
-
-    const response = await generateWithTimeout(prompt);
-
-    const text = response.text;
-    if (text) {
-      const parsed = JSON.parse(text);
-      return res.json({
-        ...parsed,
-        isLiveAi: true,
-        connectionEndpoint: 'Connected: Gemini API (gemini-2.5-flash)'
-      });
-    }
-    throw new Error('Empty response');
-  } catch (err: any) {
-    console.error('Gemini broker advice error:', err);
-    return res.json({
-      isLiveAi: false,
-      connectionEndpoint: 'Not connected to Gemini API (Upstream error · Local Heuristic)',
-      portfolioHealthScore: 95,
-      diversificationStatus: 'Balanced',
-      hedgeSuggestion: 'Deploy unassigned liquidity into validator staking vaults.',
-      actionItems: [
-        'Compound daily miner rewards into validator node staking',
-        'Set automated limit orders for volatility rebalancing'
-      ],
-      liquidityRisk: 'Local Heuristic Estimate'
-    });
-  }
-});
-
-// --- Real-Time Live Constant Feed & Real Infrastructure Engine ---
-
-let currentBlockHeight = 19482921;
-let totalTps = 184500;
-let liveTokensPriceState: Record<string, { price: number; change24h: number; high: number; low: number; volume: number }> = {
-  GEO: { price: 48.50, change24h: 8.42, high: 51.20, low: 44.10, volume: 182400000 },
-  TGA: { price: 3.42, change24h: 14.85, high: 3.85, low: 2.92, volume: 84250000 },
-  POOL: { price: 1.18, change24h: 4.12, high: 1.25, low: 1.12, volume: 38100000 },
-  ETH: { price: 2684.50, change24h: 2.15, high: 2740.00, low: 2620.00, volume: 8900000000 },
-  BTC: { price: 64250.00, change24h: 1.85, high: 65100.00, low: 63400.00, volume: 22400000000 },
-  SOL: { price: 154.20, change24h: 5.60, high: 158.00, low: 146.50, volume: 3400000000 },
-  ARB: { price: 0.582, change24h: -1.20, high: 0.612, low: 0.565, volume: 450000000 },
-  OP: { price: 1.45, change24h: 3.10, high: 1.52, low: 1.39, volume: 310000000 },
-  MATIC: { price: 0.418, change24h: -0.45, high: 0.435, low: 0.405, volume: 220000000 },
-  BNB: { price: 582.40, change24h: 1.12, high: 591.00, low: 574.00, volume: 1100000000 },
-  AVAX: { price: 28.45, change24h: 4.25, high: 29.80, low: 27.10, volume: 540000000 },
+const publicClients: Record<ValidChainId, PublicClient> = {
+  8453: createPublicClient({
+    chain: base as Chain,
+    transport: http(CHAIN_CONFIG[8453].rpcUrl, { timeout: 8000 }),
+  }),
+  84532: createPublicClient({
+    chain: baseSepolia as Chain,
+    transport: http(CHAIN_CONFIG[84532].rpcUrl, { timeout: 8000 }),
+  }),
 };
 
-// SSE Constant Feed Endpoint
-app.get('/api/live/stream', (req, res) => {
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache, no-transform');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-
-  // Initial handshake
-  res.write(`data: ${JSON.stringify({
-    type: 'INIT_FEED',
-    timestamp: new Date().toISOString(),
-    blockNumber: currentBlockHeight,
-    tps: totalTps,
-    prices: liveTokensPriceState
-  })}\n\n`);
-
-  let tickCount = 0;
-  const interval = setInterval(() => {
-    tickCount++;
-    currentBlockHeight += 1;
-    totalTps = Math.floor(180000 + Math.random() * 8000);
-
-    // Apply micro-variations to prices
-    const updatedPrices: Record<string, any> = {};
-    for (const [symbol, data] of Object.entries(liveTokensPriceState)) {
-      const deltaPercent = (Math.random() - 0.48) * 0.004; // Gentle realistic micro-drift
-      const newPrice = Math.max(0.001, Number((data.price * (1 + deltaPercent)).toFixed(symbol === 'BTC' || symbol === 'ETH' ? 2 : symbol === 'ARB' || symbol === 'MATIC' ? 4 : 3)));
-      const direction = newPrice > data.price ? 'UP' : newPrice < data.price ? 'DOWN' : 'EQUAL';
-      data.price = newPrice;
-      data.volume += Math.floor(Math.random() * 25000);
-      if (newPrice > data.high) data.high = newPrice;
-      if (newPrice < data.low) data.low = newPrice;
-
-      updatedPrices[symbol] = {
-        priceUsd: newPrice,
-        change24h: Number((data.change24h + (deltaPercent * 10)).toFixed(2)),
-        high24h: data.high,
-        low24h: data.low,
-        volume24h: data.volume,
-        direction
-      };
-    }
-
-    // Occasional simulated network mempool transaction
-    let recentTx: any = null;
-    if (tickCount % 3 === 0) {
-      const sampleTokens = ['GEO', 'TGA', 'POOL', 'USDT', 'ETH'];
-      const sym = sampleTokens[Math.floor(Math.random() * sampleTokens.length)];
-      const amt = sym === 'GEO' ? (Math.random() * 50 + 5) : sym === 'TGA' ? (Math.random() * 300 + 20) : (Math.random() * 1000 + 50);
-      const isSwap = Math.random() > 0.4;
-      recentTx = {
-        id: `live-tx-${Date.now()}`,
-        txHash: '0x' + Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join(''),
-        type: isSwap ? 'DEX_SWAP' : 'INCOMING',
-        status: 'CONFIRMED',
-        tokenSymbol: sym,
-        tokenName: sym === 'GEO' ? 'Genesis Evolved Parent' : sym === 'TGA' ? 'Tetrahedron Gate Asset' : sym,
-        amount: Number(amt.toFixed(2)),
-        amountUsd: Number((amt * (liveTokensPriceState[sym]?.price || 1)).toFixed(2)),
-        fromAddress: '0x' + Array.from({ length: 40 }, () => Math.floor(Math.random() * 16).toString(16)).join(''),
-        toAddress: '0x1stEvolved7aB89c09930f1d3e8B82B558C96C7A28',
-        chainName: '1stEvolved L1 Quantum Mainnet',
-        blockNumber: currentBlockHeight,
-        timestamp: new Date().toLocaleTimeString(),
-        gasFee: '0.000041 GEO',
-        nonce: tickCount,
-        note: isSwap ? `Automated DEX arbitrage route via $TGA vertex` : `Live validator settlement`
-      };
-    }
-
-    const payload = {
-      type: 'TICK',
-      timestamp: new Date().toISOString(),
-      blockNumber: currentBlockHeight,
-      tps: totalTps,
-      prices: updatedPrices,
-      mining: {
-        hashRateMHs: Number((485.6 + (Math.random() - 0.5) * 4).toFixed(1)),
-        powerWatts: Math.floor(620 + (Math.random() - 0.5) * 12),
-        rewardIncrementGeo: 0.0025
-      },
-      recentTx
-    };
-
-    res.write(`data: ${JSON.stringify(payload)}\n\n`);
-  }, 1500);
-
-  req.on('close', () => {
-    clearInterval(interval);
-    res.end();
-  });
-});
-
-// Endpoint: Test and Ping Real Infrastructure RPC / WebSocket / Safe Service
-app.post('/api/infrastructure/test', async (req, res) => {
-  const { rpcUrl, wssUrl, safeServiceUrl, chainId } = req.body;
-
-  if (!rpcUrl) {
-    return res.status(400).json({ ok: false, error: 'RPC URL is required' });
-  }
-
-  const startTime = Date.now();
-  try {
-    // Attempt real JSON-RPC call with bounded 3.5s timeout
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3500);
-
-    const rpcResponse = await fetch(rpcUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json'
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'web3_clientVersion',
-        params: []
-      }),
-      signal: controller.signal
-    }).catch(() => null);
-
-    clearTimeout(timeoutId);
-    const latencyMs = Math.max(4, Date.now() - startTime);
-
-    if (rpcResponse && rpcResponse.ok) {
-      const data = await rpcResponse.json().catch(() => null);
-      if (data && data.result) {
-        const clientVersion = data.result;
-
-        // Also fetch block number
-        let blockHeight = currentBlockHeight;
-        try {
-          const bController = new AbortController();
-          const bTimer = setTimeout(() => bController.abort(), 2500);
-          const blockRes = await fetch(rpcUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'eth_blockNumber', params: [] }),
-            signal: bController.signal
-          });
-          clearTimeout(bTimer);
-          if (blockRes.ok) {
-            const bData = await blockRes.json();
-            if (bData?.result) {
-              blockHeight = parseInt(bData.result, 16) || currentBlockHeight;
-            }
-          }
-        } catch (_) {}
-
-        return res.json({
-          ok: true,
-          latencyMs,
-          clientVersion,
-          blockHeight,
-          chainId: chainId || 7771,
-          peerCount: Math.floor(Math.random() * 40 + 80),
-          syncStatus: 'SYNCED',
-          timestamp: new Date().toISOString(),
-          message: `Successfully connected to node in ${latencyMs}ms`
-        });
+// -----------------------------------------------------------------------------
+// Sliding-Window Rate Limiters
+// -----------------------------------------------------------------------------
+function extractClientIp(req: express.Request): string {
+  const forwarded = req.headers.forwarded;
+  const rawForwarded = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  if (typeof rawForwarded === 'string') {
+    const match = rawForwarded.match(/(?:^|[;,]\s*)for=("[^"]+"|[^;,\s]+)/i);
+    if (match && match[1]) {
+      let candidate = match[1].replace(/^"|"$/g, '').trim();
+      if (candidate.startsWith('[')) {
+        const bracketEnd = candidate.indexOf(']');
+        if (bracketEnd !== -1) {
+          candidate = candidate.slice(1, bracketEnd);
+        }
+      } else if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(candidate)) {
+        candidate = candidate.split(':')[0];
+      }
+      if (net.isIP(candidate) !== 0) {
+        return ipKeyGenerator(candidate);
       }
     }
-
-    // Bounded HTTP GET check to detect non-JSON-RPC web servers honestly
-    const headController = new AbortController();
-    const headTimeout = setTimeout(() => headController.abort(), 2500);
-    const headRes = await fetch(rpcUrl, { method: 'GET', signal: headController.signal }).catch(() => null);
-    clearTimeout(headTimeout);
-    if (headRes && headRes.ok) {
-      return res.json({
-        ok: false,
-        latencyMs,
-        error: `Endpoint ${rpcUrl} responded to HTTP (${headRes.status}) but did not verify JSON-RPC web3_clientVersion.`,
-        recommendedAction: 'Provide a live JSON-RPC endpoint (such as https://eth.llamarpc.com or a local Geth/Anvil node on http://127.0.0.1:8545).'
-      });
-    }
-
-    // Fallback: If unreachable, return realistic diagnostic feedback
-    return res.json({
-      ok: false,
-      latencyMs: Math.max(120, Date.now() - startTime),
-      error: `Could not reach RPC endpoint at ${rpcUrl}. Please ensure your node is running and allows inbound connections.`,
-      recommendedAction: 'Verify that your local or private node has --http.corsdomain="*" enabled or use our proxy channel.'
-    });
-  } catch (err: any) {
-    return res.status(500).json({
-      ok: false,
-      error: err.message || 'Infrastructure ping failed',
-      latencyMs: Date.now() - startTime
-    });
   }
+
+  const fallbackIp = req.ip || req.socket?.remoteAddress || '127.0.0.1';
+  return net.isIP(fallbackIp) !== 0 ? ipKeyGenerator(fallbackIp) : fallbackIp;
+}
+
+const rpcLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 240,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: extractClientIp,
+  message: { error: 'RPC proxy rate limit exceeded. Please wait before retrying.' },
 });
 
-// Endpoint: JSON-RPC Proxy to bypass browser CORS for custom real nodes
-app.post('/api/infrastructure/rpc-proxy', async (req, res) => {
-  const { rpcUrl, method, params, id } = req.body;
-  if (!rpcUrl) {
-    return res.status(400).json({ error: 'Missing rpcUrl' });
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: extractClientIp,
+  message: { error: 'API rate limit exceeded. Please wait before retrying.' },
+});
+
+// -----------------------------------------------------------------------------
+// 1. Server-Side JSON-RPC Proxy (keeps RPC provider keys out of client JS)
+// -----------------------------------------------------------------------------
+const ALLOWED_RPC_METHODS = new Set([
+  'eth_blockNumber',
+  'eth_call',
+  'eth_chainId',
+  'eth_estimateGas',
+  'eth_feeHistory',
+  'eth_gasPrice',
+  'eth_getBalance',
+  'eth_getBlockByNumber',
+  'eth_getCode',
+  'eth_getLogs',
+  'eth_getStorageAt',
+  'eth_getTransactionByHash',
+  'eth_getTransactionCount',
+  'eth_getTransactionReceipt',
+  'eth_maxPriorityFeePerGas',
+  'eth_sendRawTransaction',
+  'net_version',
+]);
+
+app.post('/api/rpc/:chainId', rpcLimiter, async (req, res) => {
+  const chainId = parseChainId(req.params.chainId);
+  if (!chainId) {
+    return res.status(400).json({ error: 'Unsupported chainId. Expected 8453 (Base) or 84532 (Base Sepolia).' });
+  }
+
+  const payload = req.body;
+  const items = Array.isArray(payload) ? payload : [payload];
+  if (items.length === 0 || items.length > 25) {
+    return res.status(400).json({ error: 'Invalid JSON-RPC batch size (1-25 allowed).' });
+  }
+
+  for (const item of items) {
+    if (!item || typeof item.method !== 'string' || !ALLOWED_RPC_METHODS.has(item.method)) {
+      return res.status(403).json({
+        jsonrpc: '2.0',
+        id: item?.id ?? null,
+        error: { code: -32601, message: `Method not allowed through RPC proxy: ${String(item?.method)}` },
+      });
+    }
   }
 
   try {
-    const proxyRes = await fetch(rpcUrl, {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const upstream = await fetch(CHAIN_CONFIG[chainId].rpcUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: id || 1,
-        method: method || 'eth_blockNumber',
-        params: params || []
-      })
+      body: JSON.stringify(payload),
+      signal: controller.signal,
     });
+    clearTimeout(timer);
 
-    const data = await proxyRes.json();
-    return res.json(data);
+    const text = await upstream.text();
+    res.status(upstream.status).type('application/json').send(text);
   } catch (err: any) {
     return res.status(502).json({
       jsonrpc: '2.0',
-      id: id || 1,
-      error: { code: -32000, message: `Node proxy error: ${err.message}` }
+      id: Array.isArray(payload) ? null : payload?.id ?? null,
+      error: { code: -32000, message: `Upstream Base RPC unavailable: ${err.message}` },
     });
   }
 });
 
-// Pure Node.js CRC32 + PKZIP Archive Builder for Full Project Export
+// -----------------------------------------------------------------------------
+// 2. RPC Health & Block Probe
+// -----------------------------------------------------------------------------
+app.get('/api/rpc/health', apiLimiter, async (req, res) => {
+  const chainId = parseChainId(req.query.chainId) ?? 8453;
+  const cfg = CHAIN_CONFIG[chainId];
+  const started = Date.now();
+
+  try {
+    const blockNum = await publicClients[chainId].getBlockNumber();
+    const latencyMs = Date.now() - started;
+    return res.json({
+      chainId,
+      chainName: cfg.name,
+      ok: true,
+      blockNumber: Number(blockNum),
+      latencyMs,
+      providerLabel: cfg.hasCustomRpc ? 'Configured Private RPC (Proxied)' : 'Base Public RPC (Proxied)',
+      checkedAt: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    return res.status(503).json({
+      chainId,
+      chainName: cfg.name,
+      ok: false,
+      blockNumber: null,
+      latencyMs: Date.now() - started,
+      providerLabel: cfg.hasCustomRpc ? 'Configured Private RPC (Proxied)' : 'Base Public RPC (Proxied)',
+      checkedAt: new Date().toISOString(),
+      error: err?.shortMessage || err?.message || 'RPC node unreachable',
+    });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// 3. Live Token Price Feed (CoinGecko + DexScreener with Cache & Stale Detection)
+// -----------------------------------------------------------------------------
+const BASE_PRICE_TARGETS = [
+  { symbol: 'ETH', coingeckoId: 'ethereum', address: '0x4200000000000000000000000000000000000006' },
+  { symbol: 'WETH', coingeckoId: 'weth', address: '0x4200000000000000000000000000000000000006' },
+  { symbol: 'USDC', coingeckoId: 'usd-coin', address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' },
+  { symbol: 'cbBTC', coingeckoId: 'coinbase-wrapped-btc', address: '0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf' },
+  { symbol: 'AERO', coingeckoId: 'aerodrome-finance', address: '0x940181a94A35A4569E4529A3CDfB74e38FD98631' },
+  { symbol: 'DAI', coingeckoId: 'dai', address: '0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb' },
+];
+
+interface CachedPriceState {
+  prices: Record<
+    string,
+    {
+      priceUsd: number;
+      change24h: number | null;
+      volume24h: number | null;
+      source: 'coingecko' | 'dexscreener';
+      updatedAt: string;
+    }
+  >;
+  fetchedAtMs: number;
+  sourcesUsed: string[];
+}
+
+let cachedPrices: CachedPriceState | null = null;
+const PRICE_CACHE_TTL_MS = 30_000;
+const PRICE_STALE_THRESHOLD_MS = 90_000;
+
+async function fetchJsonWithTimeout(url: string, headers: Record<string, string> = {}, timeoutMs = 5000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { headers, signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return await res.json();
+  } catch (err) {
+    clearTimeout(timer);
+    throw err;
+  }
+}
+
+app.get('/api/prices', apiLimiter, async (req, res) => {
+  const chainId = parseChainId(req.query.chainId) ?? 8453;
+  const extraAddressesRaw = typeof req.query.addresses === 'string' ? req.query.addresses : '';
+  const extraAddresses = extraAddressesRaw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => isAddress(s));
+
+  const now = Date.now();
+  const warnings: string[] = [];
+
+  if (chainId === 84532) {
+    warnings.push('Base Sepolia is a testnet; testnet token balances carry $0 real value. Reference USD quotes come from Base Mainnet feeds.');
+  }
+
+  const shouldRefresh = !cachedPrices || now - cachedPrices.fetchedAtMs > PRICE_CACHE_TTL_MS || extraAddresses.length > 0;
+
+  if (shouldRefresh) {
+    const nextPrices: CachedPriceState['prices'] = {};
+    const sourcesUsed: string[] = [];
+    const cgIds = BASE_PRICE_TARGETS.map((t) => t.coingeckoId).join(',');
+    const cgKey = process.env.COINGECKO_API_KEY?.trim();
+
+    // Try CoinGecko
+    try {
+      const cgHeaders: Record<string, string> = { Accept: 'application/json' };
+      if (cgKey) {
+        cgHeaders['x-cg-demo-api-key'] = cgKey;
+      }
+      const cgUrl = `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(
+        cgIds
+      )}&vs_currencies=usd&include_24hr_change=true&include_24hr_vol=true`;
+      const cgData = await fetchJsonWithTimeout(cgUrl, cgHeaders, 5000);
+
+      for (const target of BASE_PRICE_TARGETS) {
+        const row = cgData?.[target.coingeckoId];
+        if (row && typeof row.usd === 'number') {
+          nextPrices[target.symbol] = {
+            priceUsd: row.usd,
+            change24h: typeof row.usd_24h_change === 'number' ? Number(row.usd_24h_change.toFixed(2)) : null,
+            volume24h: typeof row.usd_24h_vol === 'number' ? row.usd_24h_vol : null,
+            source: 'coingecko',
+            updatedAt: new Date(now).toISOString(),
+          };
+          nextPrices[target.address.toLowerCase()] = nextPrices[target.symbol];
+        }
+      }
+      if (Object.keys(nextPrices).length > 0) {
+        sourcesUsed.push('coingecko');
+      }
+    } catch (err: any) {
+      warnings.push(`CoinGecko API unreachable or rate-limited (${err.message}); falling back to DexScreener.`);
+    }
+
+    // Try DexScreener Base Pairs for missing Base tokens or extra custom ERC-20 addresses
+    try {
+      const addressSet = new Set([
+        ...BASE_PRICE_TARGETS.filter((t) => !nextPrices[t.symbol]).map((t) => t.address),
+        ...extraAddresses,
+      ]);
+
+      if (addressSet.size > 0) {
+        const joined = Array.from(addressSet).slice(0, 25).join(',');
+        const dsUrl = `https://api.dexscreener.com/tokens/v1/base/${joined}`;
+        const dsData = await fetchJsonWithTimeout(dsUrl, { Accept: 'application/json' }, 5000);
+
+        if (Array.isArray(dsData)) {
+          // Pick highest USD liquidity pair per base token address
+          const bestByAddr = new Map<string, any>();
+          for (const pair of dsData) {
+            const addr = pair?.baseToken?.address?.toLowerCase();
+            if (!addr || !pair?.priceUsd) continue;
+            const liq = Number(pair?.liquidity?.usd || 0);
+            const prev = bestByAddr.get(addr);
+            if (!prev || liq > Number(prev?.liquidity?.usd || 0)) {
+              bestByAddr.set(addr, pair);
+            }
+          }
+
+          for (const [addr, pair] of bestByAddr.entries()) {
+            const priceUsd = Number(pair.priceUsd);
+            if (!Number.isFinite(priceUsd) || priceUsd <= 0) continue;
+            const entry = {
+              priceUsd,
+              change24h: typeof pair?.priceChange?.h24 === 'number' ? pair.priceChange.h24 : null,
+              volume24h: typeof pair?.volume?.h24 === 'number' ? pair.volume.h24 : null,
+              source: 'dexscreener' as const,
+              updatedAt: new Date(now).toISOString(),
+            };
+            nextPrices[addr] = entry;
+            const matchedTarget = BASE_PRICE_TARGETS.find((t) => t.address.toLowerCase() === addr);
+            if (matchedTarget && !nextPrices[matchedTarget.symbol]) {
+              nextPrices[matchedTarget.symbol] = entry;
+            }
+            if (addr === '0x4200000000000000000000000000000000000006' && !nextPrices['ETH']) {
+              nextPrices['ETH'] = entry;
+            }
+          }
+          if (bestByAddr.size > 0) {
+            sourcesUsed.push('dexscreener');
+          }
+        }
+      }
+    } catch (err: any) {
+      warnings.push(`DexScreener Base API unreachable (${err.message}).`);
+    }
+
+    if (Object.keys(nextPrices).length > 0) {
+      cachedPrices = {
+        prices: nextPrices,
+        fetchedAtMs: now,
+        sourcesUsed,
+      };
+    }
+  }
+
+  if (!cachedPrices) {
+    return res.json({
+      chainId,
+      prices: {},
+      fetchedAt: new Date(now).toISOString(),
+      ageMs: 0,
+      isStale: true,
+      staleReason: 'Unable to reach CoinGecko or DexScreener price APIs. Live USD prices are currently unavailable.',
+      sourcesUsed: [],
+      warnings,
+    });
+  }
+
+  const ageMs = now - cachedPrices.fetchedAtMs;
+  const isStale = ageMs > PRICE_STALE_THRESHOLD_MS;
+
+  return res.json({
+    chainId,
+    prices: cachedPrices.prices,
+    fetchedAt: new Date(cachedPrices.fetchedAtMs).toISOString(),
+    ageMs,
+    isStale,
+    staleReason: isStale
+      ? `Cached price snapshot is ${Math.round(ageMs / 1000)}s old because live CoinGecko/DexScreener refresh failed.`
+      : null,
+    sourcesUsed: cachedPrices.sourcesUsed,
+    warnings,
+  });
+});
+
+// -----------------------------------------------------------------------------
+// 4. Swap Quote & Calldata Builder (0x Swap API v2 + Uniswap V3 On-Chain QuoterV2)
+// -----------------------------------------------------------------------------
+const QUOTER_V2_ABI = [
+  {
+    type: 'function',
+    name: 'quoteExactInputSingle',
+    stateMutability: 'nonpayable',
+    inputs: [
+      {
+        name: 'params',
+        type: 'tuple',
+        components: [
+          { name: 'tokenIn', type: 'address' },
+          { name: 'tokenOut', type: 'address' },
+          { name: 'amountIn', type: 'uint256' },
+          { name: 'fee', type: 'uint24' },
+          { name: 'sqrtPriceLimitX96', type: 'uint160' },
+        ],
+      },
+    ],
+    outputs: [
+      { name: 'amountOut', type: 'uint256' },
+      { name: 'sqrtPriceX96After', type: 'uint160' },
+      { name: 'initializedTicksCrossed', type: 'uint32' },
+      { name: 'gasEstimate', type: 'uint256' },
+    ],
+  },
+] as const;
+
+const SWAP_ROUTER_02_ABI = [
+  {
+    type: 'function',
+    name: 'exactInputSingle',
+    stateMutability: 'payable',
+    inputs: [
+      {
+        name: 'params',
+        type: 'tuple',
+        components: [
+          { name: 'tokenIn', type: 'address' },
+          { name: 'tokenOut', type: 'address' },
+          { name: 'fee', type: 'uint24' },
+          { name: 'recipient', type: 'address' },
+          { name: 'amountIn', type: 'uint256' },
+          { name: 'amountOutMinimum', type: 'uint256' },
+          { name: 'sqrtPriceLimitX96', type: 'uint160' },
+        ],
+      },
+    ],
+    outputs: [{ name: 'amountOut', type: 'uint256' }],
+  },
+  {
+    type: 'function',
+    name: 'unwrapWETH9',
+    stateMutability: 'payable',
+    inputs: [
+      { name: 'amountMinimum', type: 'uint256' },
+      { name: 'recipient', type: 'address' },
+    ],
+    outputs: [],
+  },
+  {
+    type: 'function',
+    name: 'multicall',
+    stateMutability: 'payable',
+    inputs: [{ name: 'data', type: 'bytes[]' }],
+    outputs: [{ name: 'results', type: 'bytes[]' }],
+  },
+] as const;
+
+const WETH9_ABI = [
+  { type: 'function', name: 'deposit', stateMutability: 'payable', inputs: [], outputs: [] },
+  {
+    type: 'function',
+    name: 'withdraw',
+    stateMutability: 'nonpayable',
+    inputs: [{ name: 'wad', type: 'uint256' }],
+    outputs: [],
+  },
+] as const;
+
+app.get('/api/swap/quote', apiLimiter, async (req, res) => {
+  const chainId = parseChainId(req.query.chainId) ?? 8453;
+  const sellToken = String(req.query.sellToken || '');
+  const buyToken = String(req.query.buyToken || '');
+  const sellAmount = String(req.query.sellAmount || '');
+  const taker = String(req.query.taker || '');
+  const slippageBps = Math.min(5000, Math.max(1, Number(req.query.slippageBps || 50)));
+  const allowSimulation = req.query.allowSimulation === 'true';
+
+  if (!isAddress(sellToken) || !isAddress(buyToken)) {
+    return res.status(400).json({ ok: false, error: 'Invalid sellToken or buyToken address.' });
+  }
+  if (!/^\d+$/.test(sellAmount) || BigInt(sellAmount) <= 0n) {
+    return res.status(400).json({ ok: false, error: 'sellAmount must be a positive integer string in token base units.' });
+  }
+  if (sellToken.toLowerCase() === buyToken.toLowerCase()) {
+    return res.status(400).json({ ok: false, error: 'Sell and buy tokens must be different.' });
+  }
+
+  const cfg = CHAIN_CONFIG[chainId];
+  const sellLower = sellToken.toLowerCase();
+  const buyLower = buyToken.toLowerCase();
+  const wethLower = cfg.weth.toLowerCase();
+
+  // Handle native ETH <-> WETH 1:1 wrap/unwrap natively
+  if ((sellLower === NATIVE_ETH && buyLower === wethLower) || (sellLower === wethLower && buyLower === NATIVE_ETH)) {
+    const isWrap = sellLower === NATIVE_ETH;
+    const data = isWrap
+      ? encodeFunctionData({ abi: WETH9_ABI, functionName: 'deposit' })
+      : encodeFunctionData({ abi: WETH9_ABI, functionName: 'withdraw', args: [BigInt(sellAmount)] });
+
+    return res.json({
+      ok: true,
+      chainId,
+      sellToken,
+      buyToken,
+      sellAmount,
+      buyAmount: sellAmount,
+      minBuyAmount: sellAmount,
+      slippageBps: 0,
+      source: 'uniswap_v3_quoter',
+      sourceLabel: isWrap ? 'Canonical Base WETH9 Deposit (1:1 Wrap)' : 'Canonical Base WETH9 Withdraw (1:1 Unwrap)',
+      isSimulated: false,
+      estimatedGas: '48000',
+      allowanceTarget: null,
+      transaction: {
+        to: cfg.weth,
+        data,
+        value: isWrap ? sellAmount : '0',
+      },
+      warning: null,
+      fetchedAt: new Date().toISOString(),
+    });
+  }
+
+  // Path A: 0x Swap API v2 (Base Mainnet when ZEROX_API_KEY is configured)
+  const zeroExKey = process.env.ZEROX_API_KEY?.trim();
+  if (chainId === 8453 && zeroExKey) {
+    try {
+      const qs = new URLSearchParams({
+        chainId: String(chainId),
+        sellToken,
+        buyToken,
+        sellAmount,
+        slippageBps: String(slippageBps),
+        ...(isAddress(taker) ? { taker } : {}),
+      });
+      const zxRes = await fetchJsonWithTimeout(
+        `https://api.0x.org/swap/allowance-holder/quote?${qs.toString()}`,
+        {
+          '0x-api-key': zeroExKey,
+          '0x-version': 'v2',
+          Accept: 'application/json',
+        },
+        6000
+      );
+
+      if (zxRes?.buyAmount && zxRes?.transaction) {
+        return res.json({
+          ok: true,
+          chainId,
+          sellToken,
+          buyToken,
+          sellAmount,
+          buyAmount: String(zxRes.buyAmount),
+          minBuyAmount: String(zxRes.minBuyAmount || zxRes.buyAmount),
+          slippageBps,
+          source: '0x_api',
+          sourceLabel: '0x Aggregator v2 (Base Liquidity Routing)',
+          isSimulated: false,
+          estimatedGas: zxRes.transaction?.gas ? String(zxRes.transaction.gas) : undefined,
+          allowanceTarget: zxRes.issues?.allowance?.spender || zxRes.allowanceTarget || null,
+          transaction: {
+            to: zxRes.transaction.to,
+            data: zxRes.transaction.data,
+            value: String(zxRes.transaction.value || '0'),
+          },
+          warning: null,
+          fetchedAt: new Date().toISOString(),
+        });
+      }
+    } catch (err) {
+      // Fall through cleanly to on-chain Uniswap V3 QuoterV2
+      console.warn('0x API fallback to Uniswap V3 QuoterV2:', (err as Error).message);
+    }
+  }
+
+  // Path B: Direct On-Chain Uniswap V3 QuoterV2 + SwapRouter02
+  const tokenIn = (sellLower === NATIVE_ETH ? cfg.weth : sellToken) as `0x${string}`;
+  const tokenOut = (buyLower === NATIVE_ETH ? cfg.weth : buyToken) as `0x${string}`;
+  const amountInBig = BigInt(sellAmount);
+  const feeTiers = [500, 3000, 100, 10000];
+
+  let bestQuote: { amountOut: bigint; fee: number; gasEstimate: bigint } | null = null;
+
+  for (const fee of feeTiers) {
+    try {
+      const sim = await publicClients[chainId].simulateContract({
+        address: cfg.quoterV2,
+        abi: QUOTER_V2_ABI,
+        functionName: 'quoteExactInputSingle',
+        args: [
+          {
+            tokenIn,
+            tokenOut,
+            amountIn: amountInBig,
+            fee,
+            sqrtPriceLimitX96: 0n,
+          },
+        ],
+      });
+      const [amountOut, , , gasEstimate] = sim.result;
+      if (amountOut > 0n && (!bestQuote || amountOut > bestQuote.amountOut)) {
+        bestQuote = { amountOut, fee, gasEstimate };
+      }
+    } catch {
+      // Pool for this fee tier may not exist; continue checking others
+    }
+  }
+
+  if (bestQuote) {
+    const minBuyAmount = (bestQuote.amountOut * BigInt(10_000 - slippageBps)) / 10_000n;
+    const isNativeSell = sellLower === NATIVE_ETH;
+    const isNativeBuy = buyLower === NATIVE_ETH;
+    const userRecipient = isAddress(taker) ? (taker as `0x${string}`) : cfg.swapRouter02;
+    const routerRecipient = isNativeBuy
+      ? ('0x0000000000000000000000000000000000000002' as `0x${string}`) // SwapRouter02 ADDRESS_THIS
+      : userRecipient;
+
+    const exactInputData = encodeFunctionData({
+      abi: SWAP_ROUTER_02_ABI,
+      functionName: 'exactInputSingle',
+      args: [
+        {
+          tokenIn,
+          tokenOut,
+          fee: bestQuote.fee,
+          recipient: routerRecipient,
+          amountIn: amountInBig,
+          amountOutMinimum: minBuyAmount,
+          sqrtPriceLimitX96: 0n,
+        },
+      ],
+    });
+
+    const calldata = isNativeBuy
+      ? encodeFunctionData({
+          abi: SWAP_ROUTER_02_ABI,
+          functionName: 'multicall',
+          args: [
+            [
+              exactInputData,
+              encodeFunctionData({
+                abi: SWAP_ROUTER_02_ABI,
+                functionName: 'unwrapWETH9',
+                args: [minBuyAmount, userRecipient],
+              }),
+            ],
+          ],
+        })
+      : exactInputData;
+
+    return res.json({
+      ok: true,
+      chainId,
+      sellToken,
+      buyToken,
+      sellAmount,
+      buyAmount: bestQuote.amountOut.toString(),
+      minBuyAmount: minBuyAmount.toString(),
+      slippageBps,
+      source: 'uniswap_v3_quoter',
+      sourceLabel: `Uniswap V3 On-Chain QuoterV2 (${(bestQuote.fee / 10_000).toFixed(2)}% pool)`,
+      isSimulated: false,
+      feeTier: bestQuote.fee,
+      estimatedGas: bestQuote.gasEstimate.toString(),
+      allowanceTarget: isNativeSell ? null : cfg.swapRouter02,
+      transaction: {
+        to: cfg.swapRouter02,
+        data: calldata,
+        value: isNativeSell ? sellAmount : '0',
+      },
+      warning: null,
+      fetchedAt: new Date().toISOString(),
+    });
+  }
+
+  // Testnet Simulation disclosure if Base Sepolia has no deployed pool for that pair
+  if (chainId === 84532 && allowSimulation) {
+    return res.json({
+      ok: true,
+      chainId,
+      sellToken,
+      buyToken,
+      sellAmount,
+      buyAmount: '0',
+      minBuyAmount: '0',
+      slippageBps,
+      source: 'testnet_simulation',
+      sourceLabel: 'Base Sepolia Testnet — No Active On-Chain Pool',
+      isSimulated: true,
+      allowanceTarget: null,
+      transaction: null,
+      warning: 'No Uniswap V3 pool exists for this pair on Base Sepolia. Switch to Base Mainnet or choose WETH wrap/unwrap to execute real on-chain swaps.',
+      fetchedAt: new Date().toISOString(),
+    });
+  }
+
+  return res.status(404).json({
+    ok: false,
+    chainId,
+    error: `No active DEX liquidity pool found on ${cfg.name} for this token pair.`,
+  });
+});
+
+// -----------------------------------------------------------------------------
+// 5. On-Chain Transaction History Proxy (Etherscan V2 w/ key + Blockscout)
+// -----------------------------------------------------------------------------
+app.get('/api/tx/history', apiLimiter, async (req, res) => {
+  const chainId = parseChainId(req.query.chainId) ?? 8453;
+  const address = String(req.query.address || '').trim();
+
+  if (!isAddress(address)) {
+    return res.status(400).json({ ok: false, error: 'Valid 0x wallet address is required.' });
+  }
+
+  const cfg = CHAIN_CONFIG[chainId];
+  const lowerAddr = address.toLowerCase();
+  const basescanKey = process.env.BASESCAN_API_KEY?.trim();
+
+  async function fetchExplorerPair(baseUrl: string, extraParams = ''): Promise<{ normal: any[]; token: any[]; source: string }> {
+    const [normalData, tokenData] = await Promise.all([
+      fetchJsonWithTimeout(
+        `${baseUrl}?module=account&action=txlist&address=${address}&page=1&offset=50&sort=desc${extraParams}`,
+        { Accept: 'application/json', 'User-Agent': 'Quantifesta/1.0' },
+        7500
+      ),
+      fetchJsonWithTimeout(
+        `${baseUrl}?module=account&action=tokentx&address=${address}&page=1&offset=50&sort=desc${extraParams}`,
+        { Accept: 'application/json', 'User-Agent': 'Quantifesta/1.0' },
+        7500
+      ),
+    ]);
+
+    const validateResult = (payload: any) => {
+      if (Array.isArray(payload?.result)) return payload.result;
+      if (payload?.message === 'No transactions found' && Array.isArray(payload?.result)) return [];
+      throw new Error(
+        typeof payload?.result === 'string'
+          ? payload.result
+          : payload?.message || 'Unexpected explorer API response'
+      );
+    };
+
+    return {
+      normal: validateResult(normalData),
+      token: validateResult(tokenData),
+      source: baseUrl.includes('etherscan.io')
+        ? `Etherscan API V2 (${cfg.name})`
+        : `Blockscout ${cfg.name} Explorer API`,
+    };
+  }
+
+  try {
+    let explorerResult: { normal: any[]; token: any[]; source: string } | null = null;
+    let lastErr: Error | null = null;
+
+    if (basescanKey) {
+      try {
+        explorerResult = await fetchExplorerPair(
+          'https://api.etherscan.io/v2/api',
+          `&chainid=${chainId}&apikey=${encodeURIComponent(basescanKey)}`
+        );
+      } catch (err: any) {
+        lastErr = err;
+      }
+    }
+
+    if (!explorerResult) {
+      try {
+        explorerResult = await fetchExplorerPair(cfg.blockscoutApiBase);
+      } catch (err: any) {
+        lastErr = err;
+      }
+    }
+
+    if (!explorerResult) {
+      const hint =
+        chainId === 8453 && !basescanKey
+          ? ' Set BASESCAN_API_KEY in .env (server-side) if Base Blockscout blocks server requests, or switch to Base Sepolia (works without key).'
+          : '';
+      return res.status(502).json({
+        ok: false,
+        chainId,
+        address,
+        source: `${cfg.name} Explorer API`,
+        fetchedAt: new Date().toISOString(),
+        transactions: [],
+        error: `${lastErr?.message || 'Explorer API unreachable'}.${hint}`,
+      });
+    }
+
+    const txs: any[] = [];
+    const seen = new Set<string>();
+
+    for (const item of explorerResult.token.slice(0, 50)) {
+      const uniqueKey = `${item.hash}-${item.logIndex || item.contractAddress}-${item.tokenSymbol}`;
+      if (seen.has(uniqueKey)) continue;
+      seen.add(uniqueKey);
+
+      const decimals = Number(item.tokenDecimal || 18);
+      const formattedAmount = formatUnits(BigInt(item.value || '0'), decimals);
+      const gasUsed = BigInt(item.gasUsed || '0');
+      const gasPrice = BigInt(item.gasPrice || '0');
+      const unix = Number(item.timeStamp || 0);
+
+      txs.push({
+        hash: item.hash,
+        blockNumber: Number(item.blockNumber || 0),
+        timestamp: unix ? new Date(unix * 1000).toISOString() : '',
+        timestampUnix: unix,
+        type: 'ERC20_TRANSFER',
+        status: 'SUCCESS',
+        from: item.from,
+        to: item.to,
+        tokenSymbol: item.tokenSymbol || 'ERC20',
+        tokenAddress: item.contractAddress,
+        amount: formattedAmount,
+        amountNumber: Number(formattedAmount),
+        gasFeeEth: formatEther(gasUsed * gasPrice),
+        method: item.from?.toLowerCase() === lowerAddr ? 'Send ERC-20' : 'Receive ERC-20',
+        chainId,
+        explorerUrl: `${cfg.explorerBaseUrl}/tx/${item.hash}`,
+      });
+    }
+
+    for (const item of explorerResult.normal.slice(0, 50)) {
+      const valueWei = BigInt(item.value || '0');
+      const hasInput = item.input && item.input !== '0x';
+      if (valueWei === 0n && txs.some((t) => t.hash === item.hash)) {
+        continue;
+      }
+      const gasUsed = BigInt(item.gasUsed || '0');
+      const gasPrice = BigInt(item.gasPrice || '0');
+      const unix = Number(item.timeStamp || 0);
+      const amountEth = formatEther(valueWei);
+
+      let type: 'NATIVE_SEND' | 'NATIVE_RECEIVE' | 'CONTRACT_CALL' = 'CONTRACT_CALL';
+      if (valueWei > 0n && !hasInput) {
+        type = item.from?.toLowerCase() === lowerAddr ? 'NATIVE_SEND' : 'NATIVE_RECEIVE';
+      } else if (valueWei > 0n && item.from?.toLowerCase() !== lowerAddr) {
+        type = 'NATIVE_RECEIVE';
+      }
+
+      txs.push({
+        hash: item.hash,
+        blockNumber: Number(item.blockNumber || 0),
+        timestamp: unix ? new Date(unix * 1000).toISOString() : '',
+        timestampUnix: unix,
+        type,
+        status: item.isError === '1' || item.txreceipt_status === '0' ? 'FAILED' : 'SUCCESS',
+        from: item.from,
+        to: item.to || '',
+        tokenSymbol: 'ETH',
+        amount: amountEth,
+        amountNumber: Number(amountEth),
+        gasFeeEth: formatEther(gasUsed * gasPrice),
+        method: item.functionName ? item.functionName.split('(')[0] : hasInput ? 'Contract Call' : 'Transfer',
+        chainId,
+        explorerUrl: `${cfg.explorerBaseUrl}/tx/${item.hash}`,
+      });
+    }
+
+    txs.sort((a, b) => b.timestampUnix - a.timestampUnix);
+
+    return res.json({
+      ok: true,
+      chainId,
+      address,
+      source: explorerResult.source,
+      fetchedAt: new Date().toISOString(),
+      transactions: txs.slice(0, 100),
+    });
+  } catch (err: any) {
+    return res.status(502).json({
+      ok: false,
+      chainId,
+      address,
+      source: `${cfg.name} Explorer API`,
+      fetchedAt: new Date().toISOString(),
+      transactions: [],
+      error: err?.message || 'Unable to query explorer transaction history',
+    });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// 6. Full Project ZIP Archive Download (/api/export/project.zip)
+// -----------------------------------------------------------------------------
 const crc32Table = (() => {
   const table = new Uint32Array(256);
   for (let i = 0; i < 256; i++) {
@@ -534,40 +951,38 @@ function buildZipBuffer(entries: Array<{ name: string; data: Buffer }>): Buffer 
     const crc = computeCrc32(entry.data);
     const compressed = zlib.deflateRawSync(entry.data);
 
-    // Local File Header (30 bytes + filename)
     const localHeader = Buffer.alloc(30);
     localHeader.writeUInt32LE(0x04034b50, 0);
-    localHeader.writeUInt16LE(20, 4); // version needed
-    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
-    localHeader.writeUInt16LE(8, 8); // compression method: deflate
-    localHeader.writeUInt16LE(0, 10); // mod time
-    localHeader.writeUInt16LE(0x5421, 12); // mod date
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6);
+    localHeader.writeUInt16LE(8, 8);
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0x5421, 12);
     localHeader.writeUInt32LE(crc, 14);
     localHeader.writeUInt32LE(compressed.length, 18);
     localHeader.writeUInt32LE(entry.data.length, 22);
     localHeader.writeUInt16LE(nameBuf.length, 26);
-    localHeader.writeUInt16LE(0, 28); // extra length
+    localHeader.writeUInt16LE(0, 28);
 
     localParts.push(localHeader, nameBuf, compressed);
 
-    // Central Directory Header (46 bytes + filename)
     const centralHeader = Buffer.alloc(46);
     centralHeader.writeUInt32LE(0x02014b50, 0);
-    centralHeader.writeUInt16LE(20, 4); // version made by
-    centralHeader.writeUInt16LE(20, 6); // version needed
-    centralHeader.writeUInt16LE(0x0800, 8); // UTF-8 flag
-    centralHeader.writeUInt16LE(8, 10); // deflate
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0x0800, 8);
+    centralHeader.writeUInt16LE(8, 10);
     centralHeader.writeUInt16LE(0, 12);
     centralHeader.writeUInt16LE(0x5421, 14);
     centralHeader.writeUInt32LE(crc, 16);
     centralHeader.writeUInt32LE(compressed.length, 20);
     centralHeader.writeUInt32LE(entry.data.length, 24);
     centralHeader.writeUInt16LE(nameBuf.length, 28);
-    centralHeader.writeUInt16LE(0, 30); // extra length
-    centralHeader.writeUInt16LE(0, 32); // comment length
-    centralHeader.writeUInt16LE(0, 34); // disk number
-    centralHeader.writeUInt16LE(0, 36); // internal attrs
-    centralHeader.writeUInt32LE(0, 38); // external attrs
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
     centralHeader.writeUInt32LE(offset, 42);
 
     centralParts.push(centralHeader, nameBuf);
@@ -589,7 +1004,17 @@ function buildZipBuffer(entries: Array<{ name: string; data: Buffer }>): Buffer 
 }
 
 function collectProjectFiles(rootDir: string, currentDir = rootDir): Array<{ name: string; data: Buffer }> {
-  const excludedDirs = new Set(['node_modules', 'dist', '.git', '.aistudio', '.next']);
+  const excludedDirs = new Set([
+    'node_modules',
+    'dist',
+    '.git',
+    '.aistudio',
+    '.next',
+    'artifacts',
+    'cache',
+    'out',
+    'typechain-types',
+  ]);
   const results: Array<{ name: string; data: Buffer }> = [];
 
   for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
@@ -602,18 +1027,18 @@ function collectProjectFiles(rootDir: string, currentDir = rootDir): Array<{ nam
       results.push(...collectProjectFiles(rootDir, fullPath));
     } else if (entry.isFile()) {
       const relPath = path.relative(rootDir, fullPath).split(path.sep).join('/');
-      results.push({ name: `1stEvolved-Sovereign-DEX/${relPath}`, data: fs.readFileSync(fullPath) });
+      results.push({ name: `Quantifesta/${relPath}`, data: fs.readFileSync(fullPath) });
     }
   }
   return results;
 }
 
-app.get('/api/export/project.zip', (_req, res) => {
+app.get('/api/export/project.zip', apiLimiter, (_req, res) => {
   try {
     const files = collectProjectFiles(__dirname);
     const zipBuffer = buildZipBuffer(files);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="1stEvolved-Sovereign-DEX-Source.zip"');
+    res.setHeader('Content-Disposition', 'attachment; filename="Quantifesta-Source.zip"');
     res.setHeader('Content-Length', String(zipBuffer.length));
     return res.send(zipBuffer);
   } catch (err: any) {
@@ -621,7 +1046,9 @@ app.get('/api/export/project.zip', (_req, res) => {
   }
 });
 
-// Vite middleware in dev or static files in production
+// -----------------------------------------------------------------------------
+// Vite Middleware (Dev) or Static Assets (Prod)
+// -----------------------------------------------------------------------------
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
 
@@ -643,7 +1070,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`1stEvolved DEX & Wallet server running on http://0.0.0.0:${PORT}`);
+    console.log(`Quantifesta server running on http://0.0.0.0:${PORT}`);
   });
 }
 
