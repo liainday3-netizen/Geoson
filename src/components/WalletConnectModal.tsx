@@ -10,7 +10,6 @@ import {
 import { base, baseSepolia } from 'wagmi/chains';
 import { isAddress } from 'viem';
 import {
-  Wallet,
   ShieldCheck,
   X,
   AlertCircle,
@@ -22,6 +21,10 @@ import {
   Info,
 } from 'lucide-react';
 import { WALLETCONNECT_PROJECT_ID } from '../wagmi';
+import { RealisticMediaFrame } from './AssetBadge';
+import brandMarkImg from '../assets/images/quantifesta_brand_mark_1795798586204.jpg';
+
+const BRAND_MARK_SRC = brandMarkImg;
 
 interface WalletConnectModalProps {
   isOpen: boolean;
@@ -79,7 +82,12 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
       <div className="relative w-full max-w-md rounded-xl border border-[#1a2232] bg-[#0c111a] p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between pb-4 border-b border-[#1a2232]">
           <div className="flex items-center gap-2.5">
-            <Wallet className="h-5 w-5 text-emerald-400" />
+            <RealisticMediaFrame
+              src={BRAND_MARK_SRC}
+              alt="Quantifesta brand emblem"
+              fallbackTitle="Q"
+              className="h-7 w-7 rounded-lg object-cover border border-emerald-500/30 shrink-0"
+            />
             <h2 className="text-base font-bold text-white">
               {isConnected
                 ? 'Connected Non-Custodial Wallet'

@@ -19,6 +19,8 @@ import {
 import { ERC20_ABI } from '../config/contracts';
 import { CHAIN_METADATA, getDefaultTokensForChain } from '../config/tokens';
 import { PriceFeedResponse, SupportedChainId, SwapQuoteResponse, TokenDefinition } from '../types/quantifesta';
+import { AssetBadge, RealisticMediaFrame } from './AssetBadge';
+import liquidityDeskImg from '../assets/images/quantifesta_liquidity_desk_1795798584590.jpg';
 
 interface SwapViewProps {
   address?: `0x${string}`;
@@ -330,21 +332,31 @@ export const SwapView: React.FC<SwapViewProps> = ({
   const executionRate = sellNum > 0 && expectedBuyNum > 0 ? expectedBuyNum / sellNum : null;
 
   return (
-    <div className="max-w-xl mx-auto space-y-5">
-      <div className="rounded-xl border border-[#1a2232] bg-[#0c111a] p-5 space-y-4">
-        <div className="flex items-center justify-between">
+    <div className="max-w-2xl mx-auto space-y-5">
+      {/* Realistic Architectural Execution Banner */}
+      <div className="relative rounded-xl border border-[#1a2232] bg-[#0c111a] overflow-hidden">
+        <RealisticMediaFrame
+          src={liquidityDeskImg}
+          alt="Institutional quantitative liquidity desk surface"
+          fallbackTitle="Quantifesta Liquidity Router"
+          className="h-32 w-full object-cover opacity-65"
+        />
+        <div className="absolute inset-0 bg-gradient-to-r from-[#070a0f]/95 via-[#070a0f]/75 to-[#070a0f]/35" />
+        <div className="absolute inset-0 p-5 flex items-center justify-between gap-4">
           <div>
             <h1 className="font-display text-lg font-bold text-white">Non-Custodial Swap Router</h1>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Live quotes via Uniswap V3 QuoterV2 / 0x v2 on {chainMeta.name}
+            <p className="text-xs text-slate-300 mt-0.5">
+              Live execution quotes via Uniswap V3 QuoterV2 &amp; 0x v2 on {chainMeta.name}
             </p>
           </div>
-          <div className="flex items-center gap-1.5 text-xs text-slate-400">
+          <div className="flex items-center gap-1.5 text-xs text-slate-200 bg-[#070a0f]/80 border border-slate-700/80 rounded-lg px-3 py-1.5 shrink-0">
             <SlidersHorizontal className="h-3.5 w-3.5 text-emerald-400" />
             <span className="font-mono tabular-nums">{(slippageBps / 100).toFixed(2)}% slippage</span>
           </div>
         </div>
+      </div>
 
+      <div className="rounded-xl border border-[#1a2232] bg-[#0c111a] p-5 space-y-4">
         {/* Slippage Tolerance Selector */}
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-[#070a0f] p-2.5 text-xs">
           <span className="text-slate-400 mr-1">Slippage:</span>
@@ -404,17 +416,20 @@ export const SwapView: React.FC<SwapViewProps> = ({
               placeholder="0.0"
               className="w-full bg-transparent font-mono text-2xl font-bold text-white placeholder-slate-600 focus:outline-none tabular-nums"
             />
-            <select
-              value={sellToken.address}
-              onChange={(e) => setSellAddr(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-[#0c111a] px-3 py-2 text-xs font-semibold text-white focus:border-emerald-500 focus:outline-none shrink-0"
-            >
-              {tokens.map((t) => (
-                <option key={t.address} value={t.address}>
-                  {t.symbol}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-2 rounded-lg border border-slate-700 bg-[#0c111a] px-2.5 py-1.5 shrink-0">
+              <AssetBadge symbol={sellToken.symbol} size="sm" />
+              <select
+                value={sellToken.address}
+                onChange={(e) => setSellAddr(e.target.value)}
+                className="bg-transparent text-xs font-semibold text-white focus:outline-none"
+              >
+                {tokens.map((t) => (
+                  <option key={t.address} value={t.address} className="bg-[#0c111a]">
+                    {t.symbol}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
           <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 tabular-nums">
             <span>
@@ -457,17 +472,20 @@ export const SwapView: React.FC<SwapViewProps> = ({
                   ? Number(expectedBuyFormatted).toLocaleString(undefined, { maximumFractionDigits: 6 })
                   : '0.0'}
             </div>
-            <select
-              value={buyToken.address}
-              onChange={(e) => setBuyAddr(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-[#0c111a] px-3 py-2 text-xs font-semibold text-white focus:border-emerald-500 focus:outline-none shrink-0"
-            >
-              {tokens.map((t) => (
-                <option key={t.address} value={t.address}>
-                  {t.symbol}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-2 rounded-lg border border-slate-700 bg-[#0c111a] px-2.5 py-1.5 shrink-0">
+              <AssetBadge symbol={buyToken.symbol} size="sm" />
+              <select
+                value={buyToken.address}
+                onChange={(e) => setBuyAddr(e.target.value)}
+                className="bg-transparent text-xs font-semibold text-white focus:outline-none"
+              >
+                {tokens.map((t) => (
+                  <option key={t.address} value={t.address} className="bg-[#0c111a]">
+                    {t.symbol}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
           <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 tabular-nums">
             <span>

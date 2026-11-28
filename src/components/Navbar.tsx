@@ -12,6 +12,10 @@ import {
 } from 'lucide-react';
 import { base, baseSepolia } from 'wagmi/chains';
 import { RpcHealthResponse } from '../types/quantifesta';
+import { RealisticMediaFrame } from './AssetBadge';
+import brandMarkImg from '../assets/images/quantifesta_brand_mark_1795798586204.jpg';
+
+const BRAND_MARK_SRC = brandMarkImg;
 
 interface SidebarProps {
   currentTab: string;
@@ -51,9 +55,12 @@ export const QuantifestaSidebar: React.FC<SidebarProps> = ({
         {/* Brand Header */}
         <div className="flex items-center justify-between px-5 h-14 border-b border-[#1a2232]">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500 text-slate-950 font-display font-bold text-sm">
-              Q
-            </div>
+            <RealisticMediaFrame
+              src={BRAND_MARK_SRC}
+              alt="Quantifesta metallic hexagonal emblem"
+              fallbackTitle="Q"
+              className="h-7 w-7 rounded-lg object-cover border border-emerald-500/30 shrink-0"
+            />
             <span className="font-display text-base font-bold tracking-tight text-white whitespace-nowrap">
               Quantifesta
             </span>

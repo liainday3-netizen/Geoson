@@ -2,6 +2,17 @@ import React, { useMemo, useState } from 'react';
 import { useBalance, useReadContracts, useSendTransaction, useWaitForTransactionReceipt, useWriteContract } from 'wagmi';
 import { formatUnits, isAddress, parseUnits } from 'viem';
 import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  Cell,
+  PieChart,
+  Pie,
+} from 'recharts';
+import {
   Wallet,
   AlertTriangle,
   Plus,
@@ -17,6 +28,8 @@ import {
 import { ERC20_ABI } from '../config/contracts';
 import { CHAIN_METADATA, getDefaultTokensForChain } from '../config/tokens';
 import { PriceFeedResponse, SupportedChainId, TokenBalanceRow, TokenDefinition } from '../types/quantifesta';
+import { AssetBadge, RealisticMediaFrame } from './AssetBadge';
+import custodyVaultImg from '../assets/images/quantifesta_custody_vault_1795798583909.jpg';
 
 interface PortfolioViewProps {
   address?: `0x${string}`;
@@ -37,6 +50,8 @@ interface EnrichedBalanceRow extends TokenBalanceRow {
   volume24h: number | null;
   allocationPct: number;
 }
+
+const CHART_COLORS = ['#10b981', '#06b6d4', '#6366f1', '#f59e0b', '#64748b'];
 
 export const PortfolioView: React.FC<PortfolioViewProps> = ({
   address,
@@ -250,6 +265,29 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
     }));
   }, [baseRows, isTestnet, isConnected, totalUsdValue]);
 
+  const volumeChartData = useMemo(() => {
+    return rows
+      .filter((r) => r.volume24h !== null && r.volume24h > 0)
+      .map((r) => ({
+        symbol: r.symbol,
+        volumeBillions: Number(((r.volume24h || 0) / 1_000_000_000).toFixed(3)),
+        volumeMillions: Math.round((r.volume24h || 0) / 1_000_000),
+        change24h: r.change24h ?? 0,
+      }));
+  }, [rows]);
+
+  const allocationChartData = useMemo(() => {
+    if (isTestnet || !isConnected || totalUsdValue <= 0) return [];
+    return rows
+      .filter((r) => (r.usdValue ?? 0) > 0)
+      .map((r, i) => ({
+        symbol: r.symbol,
+        value: Number((r.usdValue ?? 0).toFixed(2)),
+        pct: Number(r.allocationPct.toFixed(1)),
+        color: CHART_COLORS[i % CHART_COLORS.length],
+      }));
+  }, [rows, isTestnet, isConnected, totalUsdValue]);
+
   const ethSpot = priceFeed?.prices?.['ETH']?.priceUsd ?? null;
 
   const handleTrackCustomToken = (e: React.FormEvent) => {
@@ -362,128 +400,131 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
         </div>
       )}
 
-      {/* Top Institutional Overview Strip */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="lg:col-span-2 rounded-xl border border-[#1a2232] bg-[#0c111a] p-5 flex flex-col justify-between space-y-4">
-          {isConnected && address ? (
-            <>
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <div className="text-xs font-medium text-slate-400 flex items-center gap-2">
-                    <span>{isTestnet ? 'Testnet Portfolio Valuation' : 'Live Net Worth (Base On-Chain)'}</span>
-                    {portfolio24hDelta && (
-                      <span
-                        className={`font-mono text-[11px] font-semibold tabular-nums ${
-                          portfolio24hDelta.usdDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                        }`}
-                      >
-                        {portfolio24hDelta.usdDelta >= 0 ? '+' : ''}
-                        {portfolio24hDelta.usdDelta.toLocaleString(undefined, {
-                          style: 'currency',
-                          currency: 'USD',
-                          maximumFractionDigits: 2,
-                        })}{' '}
-                        ({portfolio24hDelta.pctDelta >= 0 ? '+' : ''}
-                        {portfolio24hDelta.pctDelta.toFixed(2)}% 24h)
+      {/* Institutional Custody Hero + Custom Token Panel */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
+        <div className="lg:col-span-2 relative rounded-xl border border-[#1a2232] bg-[#0c111a] overflow-hidden flex flex-col justify-between min-h-[210px]">
+          <RealisticMediaFrame
+            src={custodyVaultImg}
+            alt="Swiss institutional anodized titanium treasury vault"
+            fallbackTitle="Quantifesta Non-Custodial Custody"
+            className="absolute inset-0 h-full w-full object-cover opacity-55"
+          />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#070a0f]/95 via-[#070a0f]/82 to-[#070a0f]/45" />
+
+          <div className="relative z-10 p-6 flex flex-col justify-between h-full space-y-5">
+            {isConnected && address ? (
+              <>
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <div className="text-xs font-medium text-slate-300 flex items-center gap-2">
+                      <span>{isTestnet ? 'Testnet Portfolio Valuation' : 'Live Net Worth (Base On-Chain)'}</span>
+                      {portfolio24hDelta && (
+                        <span
+                          className={`font-mono text-[11px] font-semibold tabular-nums ${
+                            portfolio24hDelta.usdDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {portfolio24hDelta.usdDelta >= 0 ? '+' : ''}
+                          {portfolio24hDelta.usdDelta.toLocaleString(undefined, {
+                            style: 'currency',
+                            currency: 'USD',
+                            maximumFractionDigits: 2,
+                          })}{' '}
+                          ({portfolio24hDelta.pctDelta >= 0 ? '+' : ''}
+                          {portfolio24hDelta.pctDelta.toFixed(2)}% 24h)
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 font-mono text-3xl font-bold text-white tabular-nums">
+                      {isTestnet
+                        ? '$0.00 (Testnet)'
+                        : totalUsdValue.toLocaleString(undefined, {
+                            style: 'currency',
+                            currency: 'USD',
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300 font-mono tabular-nums">
+                      <span className="break-all">
+                        Address: <span className="text-white">{address}</span>
                       </span>
-                    )}
+                      {!isTestnet && ethSpot && ethSpot > 0 && totalUsdValue > 0 && (
+                        <span className="text-emerald-300">
+                          ≈ {(totalUsdValue / ethSpot).toFixed(4)} ETH
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="mt-1 font-mono text-3xl font-bold text-white tabular-nums">
-                    {isTestnet
-                      ? '$0.00 (Testnet)'
-                      : totalUsdValue.toLocaleString(undefined, {
-                          style: 'currency',
-                          currency: 'USD',
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400 font-mono tabular-nums">
-                    <span className="break-all">
-                      Address: <span className="text-slate-200">{address}</span>
-                    </span>
-                    {!isTestnet && ethSpot && ethSpot > 0 && totalUsdValue > 0 && (
-                      <span>
-                        ≈ {(totalUsdValue / ethSpot).toFixed(4)} ETH equivalent
-                      </span>
-                    )}
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        refetchEth();
+                        refetchErc20();
+                        onRefreshPrices();
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#070a0f]/85 hover:border-slate-500 px-3 py-2 text-xs font-medium text-slate-200 transition-colors"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${ethLoading || erc20Loading ? 'animate-spin' : ''}`} />
+                      <span>Sync RPC</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('swap')}
+                      className="rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold px-3.5 py-2 text-xs transition-colors"
+                    >
+                      Swap on {chainMeta.shortName}
+                    </button>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      refetchEth();
-                      refetchErc20();
-                      onRefreshPrices();
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#070a0f] hover:border-slate-600 px-3 py-2 text-xs font-medium text-slate-200 transition-colors"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${ethLoading || erc20Loading ? 'animate-spin' : ''}`} />
-                    <span>Sync RPC</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onNavigateTab('swap')}
-                    className="rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold px-3.5 py-2 text-xs transition-colors"
-                  >
-                    Swap on {chainMeta.shortName}
-                  </button>
-                </div>
-              </div>
-
-              {/* Allocation Bar */}
-              {!isTestnet && totalUsdValue > 0 && (
-                <div className="space-y-1.5 pt-1">
-                  <div className="flex justify-between text-[11px] text-slate-400">
-                    <span>Live Asset Allocation</span>
-                    <span className="font-mono">{rows.filter((r) => (r.usdValue ?? 0) > 0).length} Priced Holdings</span>
-                  </div>
-                  <div className="h-2 w-full rounded-full bg-[#070a0f] overflow-hidden flex border border-slate-800">
-                    {rows
-                      .filter((r) => r.allocationPct >= 1)
-                      .map((r, i) => {
-                        const colors = ['bg-emerald-500', 'bg-cyan-500', 'bg-indigo-400', 'bg-amber-400', 'bg-slate-400'];
-                        return (
+                {!isTestnet && totalUsdValue > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex justify-between text-[11px] text-slate-300">
+                      <span>Live On-Chain Asset Allocation</span>
+                      <span className="font-mono">{rows.filter((r) => (r.usdValue ?? 0) > 0).length} Priced Holdings</span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-[#070a0f]/90 overflow-hidden flex border border-slate-700/80">
+                      {rows
+                        .filter((r) => r.allocationPct >= 1)
+                        .map((r, i) => (
                           <div
                             key={r.address}
-                            style={{ width: `${r.allocationPct}%` }}
+                            style={{ width: `${r.allocationPct}%`, backgroundColor: CHART_COLORS[i % CHART_COLORS.length] }}
                             title={`${r.symbol}: ${r.allocationPct.toFixed(1)}%`}
-                            className={colors[i % colors.length]}
                           />
-                        );
-                      })}
+                        ))}
+                    </div>
                   </div>
+                )}
+              </>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-4 my-auto">
+                <div className="space-y-2 max-w-xl">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-400">
+                    <TrendingUp className="h-4 w-4" />
+                    <span>Live Base Market Values &amp; Non-Custodial Wallet Terminal</span>
+                  </div>
+                  <h1 className="font-display text-2xl font-bold text-white">
+                    Not Connected to a Wallet
+                  </h1>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Live USD market prices and 24h volumes stream directly from CoinGecko and DexScreener. Connect MetaMask, Coinbase Wallet, WalletConnect, or watch any public 0x address on {chainMeta.name}.
+                  </p>
                 </div>
-              )}
-            </>
-          ) : (
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="space-y-1.5 max-w-xl">
-                <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-400">
-                  <TrendingUp className="h-4 w-4" />
-                  <span>Live Base Market Values &amp; Non-Custodial Wallet Terminal</span>
-                </div>
-                <h1 className="font-display text-xl font-bold text-white">
-                  Not Connected to a Wallet
-                </h1>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Live USD market prices below stream directly from CoinGecko and DexScreener. Connect MetaMask, Coinbase Wallet, WalletConnect, or watch any public 0x address to inspect real on-chain balances and portfolio values on {chainMeta.name}.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
                   onClick={onOpenWalletModal}
-                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold px-4 py-2.5 text-xs transition-colors"
+                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold px-4 py-2.5 text-xs transition-colors shrink-0"
                 >
                   <Wallet className="h-3.5 w-3.5" />
                   <span>Connect Wallet / Watch Address</span>
                 </button>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
         {/* Add Custom ERC-20 Token */}
@@ -493,7 +534,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
         >
           <div>
             <div className="text-xs font-semibold text-white">Track Custom Base ERC-20</div>
-            <p className="mt-1 text-[11px] text-slate-400">
+            <p className="mt-1 text-[11px] text-slate-400 leading-relaxed">
               Query live symbol, decimals, balance, and DexScreener USD value from any {chainMeta.shortName} ERC-20 contract.
             </p>
           </div>
@@ -518,7 +559,110 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
         </form>
       </div>
 
-      {/* Live Balances & Market Values Table (always rendered with live market values) */}
+      {/* Live Recharts Analytics Row (strictly live CoinGecko/DexScreener 24h volume & on-chain USD allocation) */}
+      {(volumeChartData.length > 0 || allocationChartData.length > 0) && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className={`${allocationChartData.length > 0 ? 'lg:col-span-2' : 'lg:col-span-3'} rounded-xl border border-[#1a2232] bg-[#0c111a] p-5`}>
+            <div className="flex items-center justify-between mb-3">
+              <div>
+                <h2 className="text-xs font-bold text-white">Live 24h Trading Volume by Asset ($M USD)</h2>
+                <p className="text-[11px] text-slate-400">Real 24h volume reported by CoinGecko / DexScreener</p>
+              </div>
+              <span className="font-mono text-[11px] text-slate-400">
+                {priceFeed?.sourcesUsed?.join(' + ') || 'Live Feed'}
+              </span>
+            </div>
+            <div className="h-48 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={volumeChartData} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
+                  <XAxis dataKey="symbol" stroke="#64748b" fontSize={11} tickLine={false} axisLine={false} />
+                  <YAxis
+                    stroke="#64748b"
+                    fontSize={11}
+                    tickLine={false}
+                    axisLine={false}
+                    tickFormatter={(v) => `$${v}M`}
+                  />
+                  <Tooltip
+                    cursor={{ fill: 'rgba(148, 163, 184, 0.08)' }}
+                    contentStyle={{
+                      backgroundColor: '#070a0f',
+                      borderColor: '#1a2232',
+                      borderRadius: '8px',
+                      fontSize: '12px',
+                      color: '#e2e8f0',
+                    }}
+                    formatter={(value: unknown) => [`$${Number(value).toLocaleString()}M`, '24h Volume']}
+                  />
+                  <Bar dataKey="volumeMillions" radius={[6, 6, 0, 0]}>
+                    {volumeChartData.map((entry, idx) => (
+                      <Cell
+                        key={entry.symbol}
+                        fill={entry.change24h >= 0 ? '#10b981' : '#06b6d4'}
+                        fillOpacity={0.85 - idx * 0.05}
+                      />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          {allocationChartData.length > 0 && (
+            <div className="rounded-xl border border-[#1a2232] bg-[#0c111a] p-5 flex flex-col justify-between">
+              <div>
+                <h2 className="text-xs font-bold text-white">Wallet USD Allocation</h2>
+                <p className="text-[11px] text-slate-400">Live Base on-chain value breakdown</p>
+              </div>
+              <div className="h-36 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={allocationChartData}
+                      dataKey="value"
+                      nameKey="symbol"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={38}
+                      outerRadius={58}
+                      paddingAngle={2}
+                    >
+                      {allocationChartData.map((entry) => (
+                        <Cell key={entry.symbol} fill={entry.color} stroke="#070a0f" strokeWidth={2} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#070a0f',
+                        borderColor: '#1a2232',
+                        borderRadius: '8px',
+                        fontSize: '12px',
+                        color: '#e2e8f0',
+                      }}
+                      formatter={(val: unknown) => [
+                        Number(val).toLocaleString(undefined, { style: 'currency', currency: 'USD' }),
+                        'USD Value',
+                      ]}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums">
+                {allocationChartData.map((item) => (
+                  <span key={item.symbol} className="text-slate-300">
+                    <span className="font-semibold" style={{ color: item.color }}>
+                      {item.symbol}
+                    </span>{' '}
+                    {item.pct}%
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Live Balances & Market Values Table */}
       <div className="rounded-xl border border-[#1a2232] bg-[#0c111a] overflow-hidden">
         <div className="flex items-center justify-between px-5 py-4 border-b border-[#1a2232]">
           <div>
@@ -578,9 +722,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
                   <tr key={row.address} className="hover:bg-slate-900/40 transition-colors">
                     <td className="py-3.5 px-5">
                       <div className="flex items-center gap-2.5">
-                        <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-800 bg-[#070a0f] font-mono text-[11px] font-bold text-emerald-400">
-                          {row.symbol.slice(0, 4)}
-                        </div>
+                        <AssetBadge symbol={row.symbol} />
                         <div>
                           <div className="font-semibold text-white flex items-center gap-1.5">
                             <span>{row.symbol}</span>
@@ -702,9 +844,12 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
           <div className="w-full max-w-md rounded-xl border border-[#1a2232] bg-[#0c111a] p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-[#1a2232] pb-3">
-              <h3 className="text-base font-bold text-white">
-                Send {sendToken.symbol} ({chainMeta.shortName})
-              </h3>
+              <div className="flex items-center gap-2.5">
+                <AssetBadge symbol={sendToken.symbol} size="sm" />
+                <h3 className="text-base font-bold text-white">
+                  Send {sendToken.symbol} ({chainMeta.shortName})
+                </h3>
+              </div>
               <button
                 type="button"
                 onClick={() => setSendToken(null)}

@@ -7,11 +7,12 @@ import {
   AlertTriangle,
   ExternalLink,
   CheckCircle2,
-  Coins,
 } from 'lucide-react';
 import { ERC20_ABI, QUANTIFESTA_STAKING_ABI } from '../config/contracts';
 import { CHAIN_METADATA } from '../config/tokens';
 import { SupportedChainId } from '../types/quantifesta';
+import { AssetBadge, RealisticMediaFrame } from './AssetBadge';
+import stakingReserveImg from '../assets/images/quantifesta_staking_reserve_1795798585350.jpg';
 
 interface ContractsStakingViewProps {
   address?: `0x${string}`;
@@ -260,9 +261,9 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Phase 2 Contract Architecture Banner */}
-      <div className="rounded-xl border border-[#1a2232] bg-[#0c111a] p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+      {/* Phase 2 Contract Architecture Split Banner */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 rounded-xl border border-[#1a2232] bg-[#0c111a] overflow-hidden items-stretch">
+        <div className="lg:col-span-2 p-5 space-y-4 flex flex-col justify-between">
           <div>
             <h1 className="font-display text-lg font-bold text-white flex items-center gap-2">
               <Landmark className="h-5 w-5 text-emerald-400" />
@@ -272,44 +273,56 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
               Smart contracts live in <span className="font-mono text-slate-200">contracts/src/QuantifestaToken.sol</span> (OpenZeppelin fixed 100M QFT supply, zero mint function) and <span className="font-mono text-slate-200">contracts/src/QuantifestaStaking.sol</span> (non-reentrant pool funded strictly from an immutable on-chain <span className="font-mono text-slate-200">rewardSource</span>).
             </p>
           </div>
-        </div>
 
-        {/* Contract Address Configuration */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-          <div>
-            <label className="block text-[11px] font-medium text-slate-400 mb-1">
-              QuantifestaToken Address ({chainMeta.shortName})
-            </label>
-            <input
-              type="text"
-              value={tokenAddrInput}
-              onChange={(e) => setTokenAddrInput(e.target.value)}
-              placeholder="Contract not deployed — paste deployed 0x... token address"
-              className="w-full rounded-lg border border-slate-800 bg-[#070a0f] px-3 py-2 font-mono text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium text-slate-400 mb-1">
-              QuantifestaStaking Address ({chainMeta.shortName})
-            </label>
-            <input
-              type="text"
-              value={stakingAddrInput}
-              onChange={(e) => setStakingAddrInput(e.target.value)}
-              placeholder="Contract not deployed — paste deployed 0x... staking address"
-              className="w-full rounded-lg border border-slate-800 bg-[#070a0f] px-3 py-2 font-mono text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
-            />
-          </div>
-        </div>
-
-        {!isContractConfigured && (
-          <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 px-4 py-3 text-xs text-amber-200 flex items-start gap-2.5">
-            <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
             <div>
-              <strong>Contract Not Deployed / Unconfigured on {chainMeta.name}:</strong> Set <span className="font-mono">VITE_QFT_TOKEN_ADDRESS</span> and <span className="font-mono">VITE_QFT_STAKING_ADDRESS</span> after running <span className="font-mono">contracts/scripts/deploy.ts</span> (or <span className="font-mono">Deploy.s.sol</span>) on Base Sepolia, or paste existing deployed addresses above. Quantifesta never fabricates staking APYs or token balances.
+              <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                QuantifestaToken Address ({chainMeta.shortName})
+              </label>
+              <input
+                type="text"
+                value={tokenAddrInput}
+                onChange={(e) => setTokenAddrInput(e.target.value)}
+                placeholder="Contract not deployed — paste deployed 0x... token address"
+                className="w-full rounded-lg border border-slate-800 bg-[#070a0f] px-3 py-2 font-mono text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                QuantifestaStaking Address ({chainMeta.shortName})
+              </label>
+              <input
+                type="text"
+                value={stakingAddrInput}
+                onChange={(e) => setStakingAddrInput(e.target.value)}
+                placeholder="Contract not deployed — paste deployed 0x... staking address"
+                className="w-full rounded-lg border border-slate-800 bg-[#070a0f] px-3 py-2 font-mono text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+              />
             </div>
           </div>
-        )}
+
+          {!isContractConfigured && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 px-4 py-3 text-xs text-amber-200 flex items-start gap-2.5">
+              <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <strong>Contract Not Deployed / Unconfigured on {chainMeta.name}:</strong> Set <span className="font-mono">VITE_QFT_TOKEN_ADDRESS</span> and <span className="font-mono">VITE_QFT_STAKING_ADDRESS</span> after running <span className="font-mono">contracts/scripts/deploy.ts</span> (or <span className="font-mono">Deploy.s.sol</span>) on Base Sepolia, or paste existing deployed addresses above. Quantifesta never fabricates staking APYs or token balances.
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="relative min-h-[180px] border-t lg:border-t-0 lg:border-l border-[#1a2232]">
+          <RealisticMediaFrame
+            src={stakingReserveImg}
+            alt="Precision dark obsidian steel reserve blocks and emerald glass"
+            fallbackTitle="Fixed-Reserve Staking"
+            className="h-full w-full object-cover"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#070a0f]/85 via-transparent to-transparent" />
+          <div className="absolute bottom-3 left-4 right-4 text-[11px] font-mono text-slate-200">
+            100M QFT Fixed Cap · Pre-Funded Escrow
+          </div>
+        </div>
       </div>
 
       {/* On-Chain Readouts */}
@@ -317,8 +330,8 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
         {/* Token Card */}
         <div className="rounded-xl border border-[#1a2232] bg-[#0c111a] p-5 space-y-4">
           <div className="flex items-center justify-between border-b border-[#1a2232] pb-3">
-            <div className="flex items-center gap-2">
-              <Coins className="h-4 w-4 text-emerald-400" />
+            <div className="flex items-center gap-2.5">
+              <AssetBadge symbol="QFT" size="sm" />
               <h2 className="text-sm font-bold text-white">QuantifestaToken (Fixed-Supply ERC-20)</h2>
             </div>
             {validTokenAddr && (
