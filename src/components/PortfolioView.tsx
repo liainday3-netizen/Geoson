@@ -38,6 +38,7 @@ interface PortfolioViewProps {
   isReadOnly?: boolean;
   activeChainId: SupportedChainId;
   priceFeed: PriceFeedResponse | null;
+  primaryToken?: TokenDefinition | null;
   onRefreshPrices: () => void;
   onOpenWalletModal: () => void;
   onNavigateTab: (tab: string) => void;
@@ -60,6 +61,7 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
   isReadOnly = false,
   activeChainId,
   priceFeed,
+  primaryToken = null,
   onRefreshPrices,
   onOpenWalletModal,
   onNavigateTab,
@@ -81,14 +83,14 @@ export const PortfolioView: React.FC<PortfolioViewProps> = ({
   const [sendValidationError, setSendValidationError] = useState<string | null>(null);
 
   const tokensForChain = useMemo(() => {
-    const defaults = getDefaultTokensForChain(activeChainId);
+    const defaults = getDefaultTokensForChain(activeChainId, primaryToken);
     const extras = customTokens.filter(
       (t) =>
         t.chainId === activeChainId &&
         !defaults.some((d) => d.address.toLowerCase() === t.address.toLowerCase())
     );
     return [...defaults, ...extras];
-  }, [activeChainId, customTokens]);
+  }, [activeChainId, customTokens, primaryToken]);
 
   const erc20Tokens = useMemo(() => tokensForChain.filter((t) => !t.isNative), [tokensForChain]);
 

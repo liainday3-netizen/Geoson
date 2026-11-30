@@ -9,7 +9,13 @@ import { SwapView } from './components/SwapView';
 import { TransactionHistoryView } from './components/TransactionHistoryView';
 import { ContractsStakingView } from './components/ContractsStakingView';
 import { CHAIN_METADATA } from './config/tokens';
-import { PriceFeedResponse, RpcHealthResponse, SupportedChainId, TokenDefinition } from './types/quantifesta';
+import {
+  PriceFeedResponse,
+  PublicAppConfig,
+  RpcHealthResponse,
+  SupportedChainId,
+  TokenDefinition,
+} from './types/quantifesta';
 
 const CUSTOM_TOKENS_STORAGE_KEY = 'quantifesta_custom_tokens_v1';
 
@@ -36,6 +42,7 @@ export function App() {
 
   const [rpcHealth, setRpcHealth] = useState<RpcHealthResponse | null>(null);
   const [priceFeed, setPriceFeed] = useState<PriceFeedResponse | null>(null);
+  const [primaryToken, setPrimaryToken] = useState<TokenDefinition | null>(null);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
   const [customTokens, setCustomTokens] = useState<TokenDefinition[]>(() => {
@@ -81,8 +88,25 @@ export function App() {
   }, [activeChainId, customTokens]);
 
   useEffect(() => {
+    let cancelled = false;
+    fetch('/api/config/public')
+      .then((r) => r.json())
+      .then((cfg: PublicAppConfig) => {
+        if (!cancelled && cfg?.iToken) {
+          setPrimaryToken(cfg.iToken);
+        }
+      })
+      .catch(() => {
+        // non-fatal if offline transiently
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     refreshFeeds();
-    const interval = setInterval(refreshFeeds, 30_000);
+    const interval = setInterval(refreshFeeds, 60_000);
     return () => clearInterval(interval);
   }, [refreshFeeds]);
 
@@ -178,6 +202,7 @@ export function App() {
               isReadOnly={isReadOnlyWatch}
               activeChainId={activeChainId}
               priceFeed={priceFeed}
+              primaryToken={primaryToken}
               onRefreshPrices={refreshFeeds}
               onOpenWalletModal={() => setWalletModalOpen(true)}
               onNavigateTab={setCurrentTab}
@@ -194,6 +219,7 @@ export function App() {
               isSignerConnected={isSignerConnected}
               activeChainId={activeChainId}
               customTokens={customTokens}
+              primaryToken={primaryToken}
               priceFeed={priceFeed}
               onOpenWalletModal={() => setWalletModalOpen(true)}
             />
@@ -215,6 +241,7 @@ export function App() {
               isConnected={hasActiveAddress}
               isSignerConnected={isSignerConnected}
               activeChainId={activeChainId}
+              primaryToken={primaryToken}
               onOpenWalletModal={() => setWalletModalOpen(true)}
             />
           )}

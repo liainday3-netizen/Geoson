@@ -28,6 +28,7 @@ interface SwapViewProps {
   isSignerConnected: boolean;
   activeChainId: SupportedChainId;
   customTokens: TokenDefinition[];
+  primaryToken?: TokenDefinition | null;
   priceFeed: PriceFeedResponse | null;
   onOpenWalletModal: () => void;
 }
@@ -44,6 +45,7 @@ export const SwapView: React.FC<SwapViewProps> = ({
   isSignerConnected,
   activeChainId,
   customTokens,
+  primaryToken = null,
   priceFeed,
   onOpenWalletModal,
 }) => {
@@ -51,14 +53,14 @@ export const SwapView: React.FC<SwapViewProps> = ({
   const isTestnet = chainMeta.isTestnet;
 
   const tokens = useMemo(() => {
-    const defaults = getDefaultTokensForChain(activeChainId);
+    const defaults = getDefaultTokensForChain(activeChainId, primaryToken);
     const extras = customTokens.filter(
       (t) =>
         t.chainId === activeChainId &&
         !defaults.some((d) => d.address.toLowerCase() === t.address.toLowerCase())
     );
     return [...defaults, ...extras];
-  }, [activeChainId, customTokens]);
+  }, [activeChainId, customTokens, primaryToken]);
 
   const [sellAddr, setSellAddr] = useState<string>(tokens[0]?.address || '');
   const [buyAddr, setBuyAddr] = useState<string>(tokens[2]?.address || tokens[1]?.address || '');

@@ -105,3 +105,14 @@ export interface TxHistoryResponse {
   transactions: OnChainTransaction[];
   error?: string;
 }
+
+export interface PublicAppConfig {
+  defaultChainId: SupportedChainId;
+  iToken: TokenDefinition | null;
+  keysConfigured: {
+    baseRpc: boolean;
+    zeroEx: boolean;
+    coingecko: boolean;
+    basescan: boolean;
+  };
+}

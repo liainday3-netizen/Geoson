@@ -12,7 +12,9 @@ import {
   encodeFunctionData,
   formatEther,
   formatUnits,
+  getAddress,
   isAddress,
+  parseAbi,
   type Chain,
   type PublicClient,
 } from 'viem';
@@ -36,6 +38,21 @@ app.use(express.json({ limit: '1mb' }));
 // -----------------------------------------------------------------------------
 const NATIVE_ETH = '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE'.toLowerCase();
 
+function getValidEnvSecret(name: string): string {
+  const raw = process.env[name]?.trim() || '';
+  if (!raw || /^\[PASTE\b/i.test(raw)) return '';
+  return raw;
+}
+
+function getConfiguredPrimaryTokenAddress(): `0x${string}` | null {
+  const raw = process.env.I_TOKEN_ADDRESS?.trim() || '';
+  if (!raw || !isAddress(raw)) return null;
+  return getAddress(raw);
+}
+
+const BASE_SEPOLIA_RPC_ENV =
+  process.env.BASE_SEPOLIA_RPC?.trim() || process.env.BASE_SEPOLIA_RPC_URL?.trim() || '';
+
 const CHAIN_CONFIG = {
   8453: {
     chain: base,
@@ -51,8 +68,8 @@ const CHAIN_CONFIG = {
   84532: {
     chain: baseSepolia,
     name: 'Base Sepolia',
-    rpcUrl: process.env.BASE_SEPOLIA_RPC_URL?.trim() || 'https://sepolia.base.org',
-    hasCustomRpc: Boolean(process.env.BASE_SEPOLIA_RPC_URL?.trim()),
+    rpcUrl: BASE_SEPOLIA_RPC_ENV || 'https://sepolia.base.org',
+    hasCustomRpc: Boolean(BASE_SEPOLIA_RPC_ENV),
     explorerBaseUrl: 'https://sepolia.basescan.org',
     blockscoutApiBase: 'https://base-sepolia.blockscout.com/api',
     weth: '0x4200000000000000000000000000000000000006' as `0x${string}`,
@@ -228,14 +245,97 @@ app.get('/api/rpc/health', apiLimiter, async (req, res) => {
 });
 
 // -----------------------------------------------------------------------------
-// 3. Live Token Price Feed (CoinGecko + DexScreener with Cache & Stale Detection)
+// 2b. Public Non-Secret Config & I_TOKEN_ADDRESS Metadata Resolution
+// -----------------------------------------------------------------------------
+const ERC20_META_ABI = parseAbi([
+  'function name() view returns (string)',
+  'function symbol() view returns (string)',
+  'function decimals() view returns (uint8)',
+]);
+
+let cachedPrimaryToken: {
+  address: `0x${string}`;
+  symbol: string;
+  name: string;
+  decimals: number;
+  chainId: 8453;
+  fetchedAtMs: number;
+} | null = null;
+
+async function resolvePrimaryTokenMetadata() {
+  const tokenAddr = getConfiguredPrimaryTokenAddress();
+  if (!tokenAddr) return null;
+
+  const now = Date.now();
+  if (
+    cachedPrimaryToken &&
+    cachedPrimaryToken.address === tokenAddr &&
+    now - cachedPrimaryToken.fetchedAtMs < 300_000
+  ) {
+    return cachedPrimaryToken;
+  }
+
+  let symbol = 'ERC20';
+  let name = 'Base Mainnet Token';
+  let decimals = 18;
+
+  try {
+    const [symRes, nameRes, decRes] = await Promise.allSettled([
+      publicClients[8453].readContract({ address: tokenAddr, abi: ERC20_META_ABI, functionName: 'symbol' }),
+      publicClients[8453].readContract({ address: tokenAddr, abi: ERC20_META_ABI, functionName: 'name' }),
+      publicClients[8453].readContract({ address: tokenAddr, abi: ERC20_META_ABI, functionName: 'decimals' }),
+    ]);
+
+    if (symRes.status === 'fulfilled' && symRes.value) symbol = String(symRes.value);
+    if (nameRes.status === 'fulfilled' && nameRes.value) name = String(nameRes.value);
+    if (decRes.status === 'fulfilled' && typeof decRes.value === 'number') decimals = decRes.value;
+    else if (decRes.status === 'fulfilled' && decRes.value !== undefined) decimals = Number(decRes.value);
+  } catch {
+    // Keep 18-decimal ERC-20 default if RPC read fails transiently
+  }
+
+  cachedPrimaryToken = {
+    address: tokenAddr,
+    symbol,
+    name,
+    decimals: Number.isFinite(decimals) ? decimals : 18,
+    chainId: 8453,
+    fetchedAtMs: now,
+  };
+
+  return cachedPrimaryToken;
+}
+
+app.get('/api/config/public', apiLimiter, async (_req, res) => {
+  const iTokenMeta = await resolvePrimaryTokenMetadata();
+  return res.json({
+    defaultChainId: 8453,
+    iToken: iTokenMeta
+      ? {
+          symbol: iTokenMeta.symbol,
+          name: iTokenMeta.name,
+          address: iTokenMeta.address,
+          decimals: iTokenMeta.decimals,
+          chainId: 8453,
+        }
+      : null,
+    keysConfigured: {
+      baseRpc: Boolean(process.env.BASE_RPC_URL?.trim()),
+      zeroEx: Boolean(getValidEnvSecret('ZEROX_API_KEY')),
+      coingecko: Boolean(getValidEnvSecret('COINGECKO_API_KEY')),
+      basescan: Boolean(getValidEnvSecret('BASESCAN_API_KEY')),
+    },
+  });
+});
+
+// -----------------------------------------------------------------------------
+// 3. Live Token Price Feed (CoinGecko + DexScreener with >=60s Cache)
 // -----------------------------------------------------------------------------
 const BASE_PRICE_TARGETS = [
   { symbol: 'ETH', coingeckoId: 'ethereum', address: '0x4200000000000000000000000000000000000006' },
   { symbol: 'WETH', coingeckoId: 'weth', address: '0x4200000000000000000000000000000000000006' },
   { symbol: 'USDC', coingeckoId: 'usd-coin', address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' },
   { symbol: 'cbBTC', coingeckoId: 'coinbase-wrapped-btc', address: '0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf' },
-  { symbol: 'AERO', coingeckoId: 'aerodrome-finance', address: '0x940181a94A35A4569E4529A3CDfB74e38FD98631' },
   { symbol: 'DAI', coingeckoId: 'dai', address: '0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb' },
 ];
 
@@ -255,8 +355,8 @@ interface CachedPriceState {
 }
 
 let cachedPrices: CachedPriceState | null = null;
-const PRICE_CACHE_TTL_MS = 30_000;
-const PRICE_STALE_THRESHOLD_MS = 90_000;
+const PRICE_CACHE_TTL_MS = 60_000;
+const PRICE_STALE_THRESHOLD_MS = 180_000;
 
 async function fetchJsonWithTimeout(url: string, headers: Record<string, string> = {}, timeoutMs = 5000) {
   const controller = new AbortController();
@@ -280,7 +380,13 @@ app.get('/api/prices', apiLimiter, async (req, res) => {
   const extraAddresses = extraAddressesRaw
     .split(',')
     .map((s) => s.trim())
-    .filter((s) => isAddress(s));
+    .filter((s) => isAddress(s))
+    .map((s) => getAddress(s));
+
+  const primaryTokenMeta = await resolvePrimaryTokenMetadata();
+  if (primaryTokenMeta && !extraAddresses.some((a) => a.toLowerCase() === primaryTokenMeta.address.toLowerCase())) {
+    extraAddresses.push(primaryTokenMeta.address);
+  }
 
   const now = Date.now();
   const warnings: string[] = [];
@@ -289,20 +395,27 @@ app.get('/api/prices', apiLimiter, async (req, res) => {
     warnings.push('Base Sepolia is a testnet; testnet token balances carry $0 real value. Reference USD quotes come from Base Mainnet feeds.');
   }
 
-  const shouldRefresh = !cachedPrices || now - cachedPrices.fetchedAtMs > PRICE_CACHE_TTL_MS || extraAddresses.length > 0;
+  const missingExtra = cachedPrices
+    ? extraAddresses.filter((addr) => !cachedPrices?.prices[addr.toLowerCase()])
+    : extraAddresses;
+
+  const shouldRefresh =
+    !cachedPrices ||
+    now - cachedPrices.fetchedAtMs >= PRICE_CACHE_TTL_MS ||
+    missingExtra.length > 0;
 
   if (shouldRefresh) {
-    const nextPrices: CachedPriceState['prices'] = {};
+    const nextPrices: CachedPriceState['prices'] = cachedPrices ? { ...cachedPrices.prices } : {};
     const sourcesUsed: string[] = [];
     const cgIds = BASE_PRICE_TARGETS.map((t) => t.coingeckoId).join(',');
-    const cgKey = process.env.COINGECKO_API_KEY?.trim();
+    const cgKey = getValidEnvSecret('COINGECKO_API_KEY');
+    const cgHeaders: Record<string, string> = { Accept: 'application/json' };
+    if (cgKey) {
+      cgHeaders['x-cg-demo-api-key'] = cgKey;
+    }
 
-    // Try CoinGecko
+    // Try CoinGecko simple/price for canonical targets + token_price/base for I_TOKEN_ADDRESS / extra tokens
     try {
-      const cgHeaders: Record<string, string> = { Accept: 'application/json' };
-      if (cgKey) {
-        cgHeaders['x-cg-demo-api-key'] = cgKey;
-      }
       const cgUrl = `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(
         cgIds
       )}&vs_currencies=usd&include_24hr_change=true&include_24hr_vol=true`;
@@ -321,6 +434,36 @@ app.get('/api/prices', apiLimiter, async (req, res) => {
           nextPrices[target.address.toLowerCase()] = nextPrices[target.symbol];
         }
       }
+
+      if (extraAddresses.length > 0) {
+        const contractList = extraAddresses.slice(0, 20).join(',');
+        const cgTokenUrl = `https://api.coingecko.com/api/v3/simple/token_price/base?contract_addresses=${encodeURIComponent(
+          contractList
+        )}&vs_currencies=usd&include_24hr_change=true&include_24hr_vol=true`;
+        try {
+          const cgTokenData = await fetchJsonWithTimeout(cgTokenUrl, cgHeaders, 5000);
+          for (const addr of extraAddresses) {
+            const lower = addr.toLowerCase();
+            const row = cgTokenData?.[lower];
+            if (row && typeof row.usd === 'number') {
+              const entry = {
+                priceUsd: row.usd,
+                change24h: typeof row.usd_24h_change === 'number' ? Number(row.usd_24h_change.toFixed(2)) : null,
+                volume24h: typeof row.usd_24h_vol === 'number' ? row.usd_24h_vol : null,
+                source: 'coingecko' as const,
+                updatedAt: new Date(now).toISOString(),
+              };
+              nextPrices[lower] = entry;
+              if (primaryTokenMeta && primaryTokenMeta.address.toLowerCase() === lower) {
+                nextPrices[primaryTokenMeta.symbol] = entry;
+              }
+            }
+          }
+        } catch {
+          // Non-fatal: fall through to DexScreener for unpriced Base contract addresses
+        }
+      }
+
       if (Object.keys(nextPrices).length > 0) {
         sourcesUsed.push('coingecko');
       }
@@ -328,11 +471,11 @@ app.get('/api/prices', apiLimiter, async (req, res) => {
       warnings.push(`CoinGecko API unreachable or rate-limited (${err.message}); falling back to DexScreener.`);
     }
 
-    // Try DexScreener Base Pairs for missing Base tokens or extra custom ERC-20 addresses
+    // Try DexScreener Base Pairs for missing Base tokens, I_TOKEN_ADDRESS, or extra custom ERC-20 addresses
     try {
       const addressSet = new Set([
         ...BASE_PRICE_TARGETS.filter((t) => !nextPrices[t.symbol]).map((t) => t.address),
-        ...extraAddresses,
+        ...extraAddresses.filter((addr) => !nextPrices[addr.toLowerCase()]),
       ]);
 
       if (addressSet.size > 0) {
@@ -341,7 +484,6 @@ app.get('/api/prices', apiLimiter, async (req, res) => {
         const dsData = await fetchJsonWithTimeout(dsUrl, { Accept: 'application/json' }, 5000);
 
         if (Array.isArray(dsData)) {
-          // Pick highest USD liquidity pair per base token address
           const bestByAddr = new Map<string, any>();
           for (const pair of dsData) {
             const addr = pair?.baseToken?.address?.toLowerCase();
@@ -368,6 +510,9 @@ app.get('/api/prices', apiLimiter, async (req, res) => {
             if (matchedTarget && !nextPrices[matchedTarget.symbol]) {
               nextPrices[matchedTarget.symbol] = entry;
             }
+            if (primaryTokenMeta && primaryTokenMeta.address.toLowerCase() === addr && !nextPrices[primaryTokenMeta.symbol]) {
+              nextPrices[primaryTokenMeta.symbol] = entry;
+            }
             if (addr === '0x4200000000000000000000000000000000000006' && !nextPrices['ETH']) {
               nextPrices['ETH'] = entry;
             }
@@ -385,7 +530,7 @@ app.get('/api/prices', apiLimiter, async (req, res) => {
       cachedPrices = {
         prices: nextPrices,
         fetchedAtMs: now,
-        sourcesUsed,
+        sourcesUsed: sourcesUsed.length > 0 ? sourcesUsed : cachedPrices?.sourcesUsed || [],
       };
     }
   }
@@ -558,19 +703,23 @@ app.get('/api/swap/quote', apiLimiter, async (req, res) => {
   }
 
   // Path A: 0x Swap API v2 (Base Mainnet when ZEROX_API_KEY is configured)
-  const zeroExKey = process.env.ZEROX_API_KEY?.trim();
+  const zeroExKey = getValidEnvSecret('ZEROX_API_KEY');
   if (chainId === 8453 && zeroExKey) {
     try {
+      const hasTaker = isAddress(taker);
       const qs = new URLSearchParams({
-        chainId: String(chainId),
+        chainId: '8453',
         sellToken,
         buyToken,
         sellAmount,
         slippageBps: String(slippageBps),
-        ...(isAddress(taker) ? { taker } : {}),
+        ...(hasTaker ? { taker } : {}),
       });
+      const endpoint = hasTaker
+        ? 'https://api.0x.org/swap/allowance-holder/quote'
+        : 'https://api.0x.org/swap/allowance-holder/price';
       const zxRes = await fetchJsonWithTimeout(
-        `https://api.0x.org/swap/allowance-holder/quote?${qs.toString()}`,
+        `${endpoint}?${qs.toString()}`,
         {
           '0x-api-key': zeroExKey,
           '0x-version': 'v2',
@@ -579,7 +728,7 @@ app.get('/api/swap/quote', apiLimiter, async (req, res) => {
         6000
       );
 
-      if (zxRes?.buyAmount && zxRes?.transaction) {
+      if (zxRes?.buyAmount && (zxRes?.transaction || !hasTaker)) {
         return res.json({
           ok: true,
           chainId,
@@ -592,14 +741,20 @@ app.get('/api/swap/quote', apiLimiter, async (req, res) => {
           source: '0x_api',
           sourceLabel: '0x Aggregator v2 (Base Liquidity Routing)',
           isSimulated: false,
-          estimatedGas: zxRes.transaction?.gas ? String(zxRes.transaction.gas) : undefined,
+          estimatedGas: zxRes.transaction?.gas
+            ? String(zxRes.transaction.gas)
+            : zxRes.gas
+              ? String(zxRes.gas)
+              : undefined,
           allowanceTarget: zxRes.issues?.allowance?.spender || zxRes.allowanceTarget || null,
-          transaction: {
-            to: zxRes.transaction.to,
-            data: zxRes.transaction.data,
-            value: String(zxRes.transaction.value || '0'),
-          },
-          warning: null,
+          transaction: zxRes.transaction
+            ? {
+                to: zxRes.transaction.to,
+                data: zxRes.transaction.data,
+                value: String(zxRes.transaction.value || '0'),
+              }
+            : null,
+          warning: hasTaker ? null : 'Connect a signer wallet to lock executable 0x swap calldata.',
           fetchedAt: new Date().toISOString(),
         });
       }
@@ -750,7 +905,7 @@ app.get('/api/tx/history', apiLimiter, async (req, res) => {
 
   const cfg = CHAIN_CONFIG[chainId];
   const lowerAddr = address.toLowerCase();
-  const basescanKey = process.env.BASESCAN_API_KEY?.trim();
+  const basescanKey = getValidEnvSecret('BASESCAN_API_KEY');
 
   async function fetchExplorerPair(baseUrl: string, extraParams = ''): Promise<{ normal: any[]; token: any[]; source: string }> {
     const [normalData, tokenData] = await Promise.all([
@@ -789,6 +944,18 @@ app.get('/api/tx/history', apiLimiter, async (req, res) => {
     let explorerResult: { normal: any[]; token: any[]; source: string } | null = null;
     let lastErr: Error | null = null;
 
+    if (chainId === 8453 && !basescanKey) {
+      return res.status(200).json({
+        ok: false,
+        chainId,
+        address,
+        source: 'Etherscan API V2 (Base Mainnet)',
+        fetchedAt: new Date().toISOString(),
+        transactions: [],
+        error: 'BASESCAN_API_KEY is not configured. Paste your BASESCAN_API_KEY in the Environment panel to query Etherscan V2 (chainid=8453).',
+      });
+    }
+
     if (basescanKey) {
       try {
         explorerResult = await fetchExplorerPair(
@@ -800,7 +967,7 @@ app.get('/api/tx/history', apiLimiter, async (req, res) => {
       }
     }
 
-    if (!explorerResult) {
+    if (!explorerResult && chainId === 84532) {
       try {
         explorerResult = await fetchExplorerPair(cfg.blockscoutApiBase);
       } catch (err: any) {
@@ -809,18 +976,14 @@ app.get('/api/tx/history', apiLimiter, async (req, res) => {
     }
 
     if (!explorerResult) {
-      const hint =
-        chainId === 8453 && !basescanKey
-          ? ' Set BASESCAN_API_KEY in .env (server-side) if Base Blockscout blocks server requests, or switch to Base Sepolia (works without key).'
-          : '';
       return res.status(502).json({
         ok: false,
         chainId,
         address,
-        source: `${cfg.name} Explorer API`,
+        source: chainId === 8453 ? 'Etherscan API V2 (Base Mainnet)' : `${cfg.name} Explorer API`,
         fetchedAt: new Date().toISOString(),
         transactions: [],
-        error: `${lastErr?.message || 'Explorer API unreachable'}.${hint}`,
+        error: lastErr?.message || 'Explorer API unreachable',
       });
     }
 

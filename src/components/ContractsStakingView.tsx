@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { ERC20_ABI, QUANTIFESTA_STAKING_ABI } from '../config/contracts';
 import { CHAIN_METADATA } from '../config/tokens';
-import { SupportedChainId } from '../types/quantifesta';
+import { SupportedChainId, TokenDefinition } from '../types/quantifesta';
 import { AssetBadge, RealisticMediaFrame } from './AssetBadge';
 import stakingReserveImg from '../assets/images/quantifesta_staking_reserve_1795798585350.jpg';
 
@@ -19,6 +19,7 @@ interface ContractsStakingViewProps {
   isConnected: boolean;
   isSignerConnected: boolean;
   activeChainId: SupportedChainId;
+  primaryToken?: TokenDefinition | null;
   onOpenWalletModal: () => void;
 }
 
@@ -27,10 +28,11 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
   isConnected,
   isSignerConnected,
   activeChainId,
+  primaryToken = null,
   onOpenWalletModal,
 }) => {
   const chainMeta = CHAIN_METADATA[activeChainId];
-  const defaultTokenAddr = (import.meta.env.VITE_QFT_TOKEN_ADDRESS || '') as string;
+  const defaultTokenAddr = (import.meta.env.VITE_QFT_TOKEN_ADDRESS || primaryToken?.address || '') as string;
   const defaultStakingAddr = (import.meta.env.VITE_QFT_STAKING_ADDRESS || '') as string;
 
   const [tokenAddrInput, setTokenAddrInput] = useState<string>(defaultTokenAddr);
@@ -39,6 +41,12 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
   const [withdrawAmount, setWithdrawAmount] = useState<string>('');
   const [validationError, setValidationError] = useState<string | null>(null);
 
+  React.useEffect(() => {
+    if (!tokenAddrInput.trim() && primaryToken?.address && activeChainId === 8453) {
+      setTokenAddrInput(primaryToken.address);
+    }
+  }, [primaryToken?.address, activeChainId, tokenAddrInput]);
+
   const validTokenAddr = isAddress(tokenAddrInput.trim())
     ? (tokenAddrInput.trim() as `0x${string}`)
     : undefined;
@@ -46,12 +54,13 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
     ? (stakingAddrInput.trim() as `0x${string}`)
     : undefined;
 
-  // Read QuantifestaToken metadata (Fixed Supply OpenZeppelin ERC-20)
+  // Read ERC-20 token metadata (name, symbol, decimals, totalSupply)
   const { data: tokenMetaReads, refetch: refetchTokenMeta } = useReadContracts({
     contracts: [
       { address: validTokenAddr, abi: ERC20_ABI, functionName: 'name', chainId: activeChainId },
       { address: validTokenAddr, abi: ERC20_ABI, functionName: 'symbol', chainId: activeChainId },
       { address: validTokenAddr, abi: ERC20_ABI, functionName: 'totalSupply', chainId: activeChainId },
+      { address: validTokenAddr, abi: ERC20_ABI, functionName: 'decimals', chainId: activeChainId },
     ],
     query: { enabled: Boolean(validTokenAddr) },
   });
@@ -127,6 +136,8 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
   const tokenState = useMemo(() => {
     if (!validTokenAddr || !tokenMetaReads || tokenMetaReads[0]?.status !== 'success') return null;
     const totalSupply = tokenMetaReads[2]?.status === 'success' ? (tokenMetaReads[2].result as bigint) : 0n;
+    const rawDecimals = tokenMetaReads[3]?.status === 'success' ? Number(tokenMetaReads[3].result) : 18;
+    const decimals = Number.isFinite(rawDecimals) && rawDecimals > 0 ? rawDecimals : 18;
     const balSource = validStakingAddr ? tokenUserReads?.[0] : tokenBalanceOnlyRead?.[0];
     const userBal = address && balSource?.status === 'success' ? (balSource.result as bigint) : 0n;
     const allowance =
@@ -135,7 +146,8 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
         : 0n;
     return {
       name: String(tokenMetaReads[0].result),
-      symbol: String(tokenMetaReads[1]?.result || 'QFT'),
+      symbol: String(tokenMetaReads[1]?.result || 'ERC20'),
+      decimals,
       totalSupply,
       userBal,
       allowance,
@@ -183,14 +195,16 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
     }
   }, [isConfirmed, refetchTokenMeta, refetchTokenUser, refetchTokenBalOnly, refetchStakingMeta, refetchStakingUser]);
 
+  const tokenDecimals = tokenState?.decimals ?? 18;
+
   const parsedStakeWei = useMemo(() => {
     try {
-      const v = parseUnits(stakeAmount.trim() || '0', 18);
+      const v = parseUnits(stakeAmount.trim() || '0', tokenDecimals);
       return v > 0n ? v : 0n;
     } catch {
       return 0n;
     }
-  }, [stakeAmount]);
+  }, [stakeAmount, tokenDecimals]);
 
   const needsApproval = Boolean(tokenState && parsedStakeWei > 0n && tokenState.allowance < parsedStakeWei);
 
@@ -226,7 +240,7 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
   const handleWithdraw = () => {
     if (!validStakingAddr) return;
     try {
-      const amt = parseUnits(withdrawAmount.trim(), 18);
+      const amt = parseUnits(withdrawAmount.trim(), tokenDecimals);
       if (amt <= 0n) {
         setValidationError('Enter a valid positive amount to withdraw.');
         return;
@@ -305,7 +319,11 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
             <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 px-4 py-3 text-xs text-amber-200 flex items-start gap-2.5">
               <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
               <div>
-                <strong>Contract Not Deployed / Unconfigured on {chainMeta.name}:</strong> Set <span className="font-mono">VITE_QFT_TOKEN_ADDRESS</span> and <span className="font-mono">VITE_QFT_STAKING_ADDRESS</span> after running <span className="font-mono">contracts/scripts/deploy.ts</span> (or <span className="font-mono">Deploy.s.sol</span>) on Base Sepolia, or paste existing deployed addresses above. Quantifesta never fabricates staking APYs or token balances.
+                <strong>Staking Contract Unconfigured on {chainMeta.name}:</strong>{' '}
+                {validTokenAddr
+                  ? `Token contract (${tokenState?.symbol || 'ERC-20'}) resolved below. Set VITE_QFT_STAKING_ADDRESS or paste your deployed staking pool address to enable stake & claim actions.`
+                  : 'Set I_TOKEN_ADDRESS / VITE_QFT_TOKEN_ADDRESS and VITE_QFT_STAKING_ADDRESS, or paste deployed 0x contract addresses above.'}{' '}
+                Quantifesta never fabricates staking APYs or token balances.
               </div>
             </div>
           )}
@@ -320,7 +338,7 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
           />
           <div className="absolute inset-0 bg-gradient-to-t from-[#070a0f]/85 via-transparent to-transparent" />
           <div className="absolute bottom-3 left-4 right-4 text-[11px] font-mono text-slate-200">
-            100M QFT Fixed Cap · Pre-Funded Escrow
+            ERC-20 On-Chain Verification · Pre-Funded Escrow
           </div>
         </div>
       </div>
@@ -331,12 +349,14 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
         <div className="rounded-xl border border-[#1a2232] bg-[#0c111a] p-5 space-y-4">
           <div className="flex items-center justify-between border-b border-[#1a2232] pb-3">
             <div className="flex items-center gap-2.5">
-              <AssetBadge symbol="QFT" size="sm" />
-              <h2 className="text-sm font-bold text-white">QuantifestaToken (Fixed-Supply ERC-20)</h2>
+              <AssetBadge symbol={tokenState?.symbol || primaryToken?.symbol || 'QFT'} size="sm" />
+              <h2 className="text-sm font-bold text-white">
+                {tokenState ? `${tokenState.name} (${tokenState.symbol})` : 'ERC-20 Token Contract'}
+              </h2>
             </div>
             {validTokenAddr && (
               <a
-                href={`${chainMeta.explorerBaseUrl}/address/${validTokenAddr}`}
+                href={`${chainMeta.explorerBaseUrl}/token/${validTokenAddr}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-400 hover:underline"
@@ -354,20 +374,20 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
                 <span className="font-mono text-white">{tokenState.name} ({tokenState.symbol})</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-400">Immutable Total Supply</span>
-                <span className="font-mono text-white">
-                  {Number(formatUnits(tokenState.totalSupply, 18)).toLocaleString()} {tokenState.symbol}
-                </span>
+                <span className="text-slate-400">Decimals</span>
+                <span className="font-mono text-white">{tokenState.decimals}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-400">Hidden Mint / Admin Mint</span>
-                <span className="font-mono text-emerald-400">Disabled (0 mint functions)</span>
+                <span className="text-slate-400">On-Chain Total Supply</span>
+                <span className="font-mono text-white">
+                  {Number(formatUnits(tokenState.totalSupply, tokenState.decimals)).toLocaleString()} {tokenState.symbol}
+                </span>
               </div>
               <div className="flex justify-between border-t border-[#1a2232] pt-2.5">
                 <span className="text-slate-400">Your Wallet Balance</span>
                 <span className="font-mono font-bold text-white">
                   {isConnected
-                    ? `${Number(formatUnits(tokenState.userBal, 18)).toLocaleString()} ${tokenState.symbol}`
+                    ? `${Number(formatUnits(tokenState.userBal, tokenState.decimals)).toLocaleString()} ${tokenState.symbol}`
                     : 'Not connected'}
                 </span>
               </div>
@@ -376,7 +396,7 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
             <div className="py-6 text-center text-xs text-slate-400">
               {validTokenAddr
                 ? `Unable to read ERC-20 state at ${validTokenAddr} on ${chainMeta.name}.`
-                : 'Awaiting deployed QuantifestaToken contract address.'}
+                : 'Awaiting ERC-20 contract address (I_TOKEN_ADDRESS or VITE_QFT_TOKEN_ADDRESS).'}
             </div>
           )}
         </div>
@@ -414,26 +434,26 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
               <div className="flex justify-between">
                 <span className="text-slate-400">Reward Pool Escrowed Remaining</span>
                 <span className="font-mono text-white">
-                  {Number(formatUnits(stakingState.rewardPoolRemaining, 18)).toLocaleString()} QFT
+                  {Number(formatUnits(stakingState.rewardPoolRemaining, tokenDecimals)).toLocaleString()} {tokenState?.symbol || 'Token'}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400">Total Staked in Pool</span>
                 <span className="font-mono text-white">
-                  {Number(formatUnits(stakingState.totalStaked, 18)).toLocaleString()} QFT
+                  {Number(formatUnits(stakingState.totalStaked, tokenDecimals)).toLocaleString()} {tokenState?.symbol || 'Token'}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400">Emission Rate</span>
                 <span className="font-mono text-slate-300">
-                  {Number(formatUnits(stakingState.rewardRate, 18)).toFixed(6)} QFT / sec
+                  {Number(formatUnits(stakingState.rewardRate, tokenDecimals)).toFixed(6)} {tokenState?.symbol || 'Token'} / sec
                 </span>
               </div>
               <div className="flex justify-between border-t border-[#1a2232] pt-2.5">
                 <span className="text-slate-400">Your Staked / Claimable Earned</span>
                 <span className="font-mono font-bold text-emerald-400">
                   {isConnected
-                    ? `${Number(formatUnits(stakingState.userStaked, 18)).toLocaleString()} staked · ${Number(formatUnits(stakingState.userEarned, 18)).toFixed(4)} earned`
+                    ? `${Number(formatUnits(stakingState.userStaked, tokenDecimals)).toLocaleString()} staked · ${Number(formatUnits(stakingState.userEarned, tokenDecimals)).toFixed(4)} earned`
                     : 'Not connected'}
                 </span>
               </div>
@@ -519,7 +539,7 @@ export const ContractsStakingView: React.FC<ContractsStakingViewProps> = ({
                 <div>
                   <div className="text-xs font-semibold text-white">Claim Earned Rewards</div>
                   <div className="mt-2 font-mono text-lg font-bold text-emerald-400 tabular-nums">
-                    {Number(formatUnits(stakingState.userEarned, 18)).toFixed(6)} {tokenState.symbol}
+                    {Number(formatUnits(stakingState.userEarned, tokenDecimals)).toFixed(6)} {tokenState.symbol}
                   </div>
                 </div>
                 <button

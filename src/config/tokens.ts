@@ -75,14 +75,6 @@ export const BASE_MAINNET_TOKENS: TokenDefinition[] = [
     coingeckoId: 'coinbase-wrapped-btc',
   },
   {
-    symbol: 'AERO',
-    name: 'Aerodrome Finance',
-    address: '0x940181a94A35A4569E4529A3CDfB74e38FD98631',
-    decimals: 18,
-    chainId: 8453,
-    coingeckoId: 'aerodrome-finance',
-  },
-  {
     symbol: 'DAI',
     name: 'Dai Stablecoin',
     address: '0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb',
@@ -120,18 +112,35 @@ export const BASE_SEPOLIA_TOKENS: TokenDefinition[] = [
   },
 ];
 
-export function getDefaultTokensForChain(chainId: number): TokenDefinition[] {
+export function getDefaultTokensForChain(
+  chainId: number,
+  primaryToken?: TokenDefinition | null
+): TokenDefinition[] {
   const configuredQft = import.meta.env.VITE_QFT_TOKEN_ADDRESS as `0x${string}` | undefined;
-  const baseList = chainId === 8453 ? [...BASE_MAINNET_TOKENS] : [...BASE_SEPOLIA_TOKENS];
+  const isSepolia = chainId === 84532;
+  const baseList = isSepolia ? [...BASE_SEPOLIA_TOKENS] : [...BASE_MAINNET_TOKENS];
 
-  if (configuredQft && /^0x[a-fA-F0-9]{40}$/.test(configuredQft)) {
+  if (
+    !isSepolia &&
+    primaryToken &&
+    /^0x[a-fA-F0-9]{40}$/.test(primaryToken.address) &&
+    !baseList.some((t) => t.address.toLowerCase() === primaryToken.address.toLowerCase())
+  ) {
+    baseList.push(primaryToken);
+  }
+
+  if (
+    configuredQft &&
+    /^0x[a-fA-F0-9]{40}$/.test(configuredQft) &&
+    !baseList.some((t) => t.address.toLowerCase() === configuredQft.toLowerCase())
+  ) {
     baseList.push({
       symbol: 'QFT',
-      name: chainId === 84532 ? 'Quantifesta (Testnet)' : 'Quantifesta Token',
+      name: isSepolia ? 'Quantifesta (Testnet)' : 'Quantifesta Token',
       address: configuredQft,
       decimals: 18,
-      chainId: chainId === 8453 ? 8453 : 84532,
-      isTestnet: chainId === 84532,
+      chainId: isSepolia ? 84532 : 8453,
+      isTestnet: isSepolia,
     });
   }
 
